@@ -215,7 +215,7 @@ git commit -m "feat: add compact EARN supply quality column"
 
 **Interfaces:**
 - Consumes: lokalny serwer `python3 -m http.server 4178 --bind 127.0.0.1`.
-- Uses: adres `0xf1c7f1c7f1c7f1c7f1c7f1c7f1c7f1c7f1c7f1c7` na Arbitrum.
+- Uses: adres `0x1234567890abcdef1234567890abcdef12345678` na Arbitrum.
 
 - [ ] **Step 1: Uruchomić pełne testy statyczne**
 

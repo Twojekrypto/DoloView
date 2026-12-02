@@ -17,7 +17,7 @@ function boot(href,framed=false){
 }
 
 test('legacy entry points redirect to the matching DoloView tab before fetching data',async()=>{
- const suffix='?address=0xf1c7f1c7f1c7f1c7f1c7f1c7f1c7f1c7f1c7f1c7&chain=arbitrum&from=2026-10-01&next=https%3A%2F%2Fexample.org#positions';
+ const suffix='?address=0x1234567890abcdef1234567890abcdef12345678&chain=arbitrum&from=2026-10-01&next=https%3A%2F%2Fexample.org#positions';
  for(const [route,target] of Object.entries(routes)){
   for(const ending of ['', '/', '/index.html']){
    const oldPath='/Dolomite-dashboard'+(route?'/'+route:'')+ending;
