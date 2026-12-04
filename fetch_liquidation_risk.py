@@ -72,6 +72,8 @@ CHAINS = {
     },
     "ethereum": {
         "subgraph_name": "dolomite-ethereum",
+        "fallback_subgraph": "https://api.goldsky.com/api/public/project_clyuw4gvq4d5801tegx0aafpu/subgraphs/dolomite-ethereum/latest/gn",
+        "margin_contract": "0x003ca23fd5f0ca87d01f6ec6cd14a8ae60c2b97d",
         "label": "Ethereum",
         "explorer": "https://etherscan.io/address/",
         "rpc": "https://eth.drpc.org",
@@ -412,7 +414,11 @@ query($txs: [String!], $feeAgent: String!) {
 
 # ─── Helper Functions ─────────────────────────────────────────────────────────
 
-class SubgraphStoreUnavailable(RuntimeError):
+class SubgraphUnavailable(RuntimeError):
+    """The index could not serve the query after bounded retries."""
+
+
+class SubgraphStoreUnavailable(SubgraphUnavailable):
     """A temporary database fault reported in a successful HTTP response."""
 
 
@@ -424,6 +430,8 @@ def graphql_request(url, query, variables=None, retries=3):
     
     data = json.dumps(payload).encode("utf-8")
     
+    if retries < 1:
+        raise ValueError("A GraphQL request requires at least one attempt")
     for attempt in range(retries):
         try:
             req = urllib.request.Request(
@@ -453,8 +461,26 @@ def graphql_request(url, query, variables=None, retries=3):
         except (urllib.error.URLError, SubgraphStoreUnavailable) as e:
             print(f"  ⚠️  Request failed (attempt {attempt+1}/{retries}): {e}")
             if attempt == retries - 1:
-                raise RuntimeError(f"GraphQL request failed after {retries} attempts") from e
+                raise SubgraphUnavailable(f"GraphQL request failed after {retries} attempts") from e
             time.sleep(2 ** attempt * (5 if isinstance(e, SubgraphStoreUnavailable) else 1))
+
+
+def read_with_subgraph_fallback(collector, chain_key, config):
+    try:
+        return collector(chain_key, config)
+    except SubgraphUnavailable:
+        fallback = config.get("fallback_subgraph")
+        if not fallback:
+            raise
+
+    # Restart pagination on one index. Never splice pages from two deployments.
+    probe = graphql_request(fallback, "{ _meta { hasIndexingErrors block { timestamp } } dolomiteMargins(first:1) { id } }")
+    meta = probe["_meta"]
+    if (meta["hasIndexingErrors"] is not False or not 0 <= time.time() - int(meta["block"]["timestamp"]) < 4 * 3600
+            or [row["id"].lower() for row in probe["dolomiteMargins"]] != [config["margin_contract"]]):
+        raise SubgraphUnavailable(f"Fallback index for {chain_key} is stale or does not match the margin contract")
+    print(f"Restarting {collector.__name__} on the verified {chain_key} fallback index.")
+    return collector(chain_key, dict(config, subgraph_url=fallback))
 
 
 def safe_float(value, default=0.0):
@@ -1723,7 +1749,7 @@ def main():
         if chain_key not in {"ethereum", "berachain", "arbitrum"}:
             continue
         try:
-            result = fetch_chain_data(chain_key, chain_config)
+            result = read_with_subgraph_fallback(fetch_chain_data, chain_key, chain_config)
             if result:
                 all_positions.extend(result["positions"])
                 chain_stats[chain_key] = result["stats"]
@@ -1740,7 +1766,7 @@ def main():
             traceback.print_exc()
             failed_chains.append(chain_key)
         try:
-            all_liquidations.extend(fetch_chain_liquidation_history(chain_key, chain_config))
+            all_liquidations.extend(read_with_subgraph_fallback(fetch_chain_liquidation_history, chain_key, chain_config))
         except Exception as e:
             print(f"\n  ❌ Error fetching liquidation history for {chain_config['label']}: {e}")
             import traceback

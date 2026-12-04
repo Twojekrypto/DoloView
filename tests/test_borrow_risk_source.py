@@ -200,6 +200,27 @@ class RiskEarningsSourceTests(unittest.TestCase):
             self.assertEqual(risk.graphql_request("https://example.invalid", "query"), {"accounts": [1]})
             self.assertEqual(fetch.call_args_list[0].args[0].data, fetch.call_args_list[1].args[0].data)
 
+    def test_fallback_restarts_collection_only_on_a_fresh_matching_index(self):
+        config = risk.CHAINS["ethereum"]
+        probe = {"_meta": {"hasIndexingErrors": False, "block": {"timestamp": 20000}},
+                 "dolomiteMargins": [{"id": config["margin_contract"]}]}
+        calls = []
+        def collect(chain, cfg):
+            calls.append(risk.get_subgraph_url(cfg))
+            if len(calls) == 1:
+                raise risk.SubgraphUnavailable("primary offline")
+            return [42]
+        with patch.object(risk, "graphql_request", return_value=probe), patch.object(risk.time, "time", return_value=20001):
+            self.assertEqual(risk.read_with_subgraph_fallback(collect, "ethereum", config), [42])
+            self.assertEqual(calls, [risk.get_subgraph_url(config), config["fallback_subgraph"]])
+            for bad_probe in ({"hasIndexingErrors": True, "block": {"timestamp": 20000}},
+                              {"hasIndexingErrors": False, "block": {"timestamp": 1}}):
+                calls.clear()
+                probe["_meta"] = bad_probe
+                with self.assertRaises(risk.SubgraphUnavailable):
+                    risk.read_with_subgraph_fallback(collect, "ethereum", config)
+                self.assertEqual(len(calls), 1)
+
     def test_transport_exhaustion_cannot_look_like_an_empty_terminal_page(self):
         with patch.object(risk.urllib.request, "urlopen", side_effect=urllib.error.URLError("offline")), patch.object(risk.time, "sleep"):
             with self.assertRaises(RuntimeError):
