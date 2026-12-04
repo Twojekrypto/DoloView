@@ -344,13 +344,25 @@ class DolomiteTotalSupplyHistoryTest(unittest.TestCase):
         with mock.patch.object(module, "_fetch_metric_series", return_value=refreshed_market) as fetch:
             refreshed = module.retry_stale_market_histories(histories)
 
-        fetch.assert_called_once_with(histories[1])
+        fetch.assert_called_once_with(histories[1], revalidate=True)
         recent, stale = module.split_recent_market_histories(refreshed)
         self.assertEqual([], stale)
         self.assertEqual(
             {"ethereum:fresh", "xlayer:material"},
             {row["marketKey"] for row in recent},
         )
+
+    def test_material_coverage_retries_after_delay_and_never_relaxes_the_limit(self):
+        module = self.history_module()
+        newest = 10 * 86400
+        markets = [{"marketKey": "A", "currentSupplyUsd": 999, "points": {newest: 999}},
+                   {"marketKey": "B", "currentSupplyUsd": 100, "points": {1: 100}}]
+        fresh = dict(markets[1], points={newest: 100})
+        with mock.patch.object(module.time, "sleep") as pause, mock.patch.object(module, "_fetch_metric_series", side_effect=[markets[1], fresh]) as fetch:
+            result = module.refresh_market_coverage(markets, Decimal(1099))
+        pause.assert_called_once()
+        self.assertEqual(fetch.call_args_list, [mock.call(markets[1], revalidate=True)] * 2)
+        self.assertEqual(result, [markets[0], fresh])
 
     def test_failed_stale_market_retry_keeps_strict_failure(self):
         module = self.history_module()

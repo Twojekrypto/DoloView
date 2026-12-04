@@ -195,6 +195,7 @@ DOLOMITE_DOLO_POSITION_SUBGRAPHS = {
     "eth": {
         "name": "Ethereum",
         "url": f"{DOLOMITE_SUBGRAPH_BASE}/dolomite-ethereum/latest/gn",
+        "fallback_url": "https://api.goldsky.com/api/public/project_clyuw4gvq4d5801tegx0aafpu/subgraphs/dolomite-ethereum/latest/gn",
         # Verified against the official archive subgraph on 2026-08-31:
         # the DOLO interest index is absent at 23,523,265 and first exists at
         # 23,523,266. Therefore positive DOLO Par cannot exist before it.
@@ -2306,13 +2307,21 @@ def fetch_dolomite_dolo_trades(
     Returning a partial side would bias buys or sells, so any incomplete page
     fails the whole chain closed and leaves the last published artifact live.
     """
+    config = (subgraphs or DOLOMITE_DOLO_POSITION_SUBGRAPHS).get(chain_key) or {}
     request_fn = request_fn or requests.post
-    subgraphs = subgraphs or DOLOMITE_DOLO_POSITION_SUBGRAPHS
-    config = subgraphs.get(chain_key)
+    rows, meta = _read_dolomite_trade_pages(config.get("url"), block_number, block_timestamp, request_fn, attempts)
+    if (config.get("fallback_url") and meta.get("status") != "complete"
+            and "store error: database unavailable" in str(meta.get("error", "")).lower()):
+        print(f"Restarting {chain_key} DOLO trades on the fallback index at block {block_number}.")
+        return _read_dolomite_trade_pages(config["fallback_url"], block_number, block_timestamp, request_fn, attempts)
+    return rows, meta
+
+
+def _read_dolomite_trade_pages(url, block_number, block_timestamp, request_fn, attempts):
     target_block = max(0, int(block_number or 0))
     target_timestamp = max(0, int(block_timestamp or 0))
     attempts = max(1, int(attempts or 1))
-    if not config or target_block <= 0:
+    if not url or target_block <= 0:
         return [], {
             "status": "unavailable",
             "blockNumber": target_block,
@@ -2352,7 +2361,7 @@ def fetch_dolomite_dolo_trades(
             for attempt in range(attempts):
                 try:
                     response = request_fn(
-                        config["url"],
+                        url,
                         json={"query": query},
                         timeout=30,
                         headers={"Content-Type": "application/json"},

@@ -249,7 +249,7 @@ def _parse_metric_rows(rows):
     return supply_points, borrow_points
 
 
-def _fetch_metric_series(market):
+def _fetch_metric_series(market, *, revalidate=False):
     url = (
         "https://api.dolomite.io/tokens/"
         f"{market['chainId']}/metrics/{market['tokenId']}/series"
@@ -257,7 +257,8 @@ def _fetch_metric_series(market):
     attempts = len(METRICS_RETRY_DELAYS) + 1
     for attempt in range(attempts):
         try:
-            response = requests.get(url, timeout=METRICS_TIMEOUT_SECONDS)
+            params = {"recheck": int(time.time())} if revalidate else None
+            response = requests.get(url, params=params, timeout=METRICS_TIMEOUT_SECONDS)
             response.raise_for_status()
             payload = response.json()
             rows = payload.get("data") if isinstance(payload, dict) else None
@@ -347,7 +348,7 @@ def retry_stale_market_histories(market_histories):
     refreshed_by_key = {}
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(stale_histories))) as executor:
         futures = {
-            executor.submit(_fetch_metric_series, market): market
+            executor.submit(_fetch_metric_series, market, revalidate=True): market
             for market in stale_histories
         }
         for future in as_completed(futures):
@@ -371,6 +372,17 @@ def retry_stale_market_histories(market_histories):
         )
         for market in histories
     ]
+
+
+def refresh_market_coverage(histories, current_supply):
+    histories = retry_stale_market_histories(histories)
+    _, stale = split_recent_market_histories(histories)
+    stale_supply = sum((_decimal(m.get("currentSupplyUsd")) for m in stale), Decimal("0"))
+    if stale and current_supply > 0 and stale_supply > current_supply * MAX_STALE_MARKET_SHARE:
+        print("Retrying material stale market histories:", ", ".join(sorted(m["marketKey"] for m in stale)))
+        time.sleep(20)
+        histories = retry_stale_market_histories(histories)
+    return histories
 
 
 def _read_json(path):
@@ -473,9 +485,9 @@ def main():
     previous = _read_json(OUTPUT_FILE) if os.path.exists(OUTPUT_FILE) else {}
     markets = _load_market_definitions()
     histories = _fetch_all_market_histories(markets)
-    histories = retry_stale_market_histories(histories)
-    recent_histories, stale_histories = split_recent_market_histories(histories)
     current_supply = _decimal(official_snapshot.get("supplyLiquidity"))
+    histories = refresh_market_coverage(histories, current_supply)
+    recent_histories, stale_histories = split_recent_market_histories(histories)
     current_tvl = _decimal(official_snapshot.get("totalTvl"))
     stale_market_supply = validate_official_snapshot_coverage(
         current_supply,

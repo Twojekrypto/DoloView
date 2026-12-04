@@ -67,6 +67,9 @@ jobs:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
       - run: python3 -m unittest tests.test_recovery_token_feeds
+      - name: Test pinned DOLO flow collection
+        if: matrix.family == 'dolo-flows'
+        run: python3 -m unittest tests.test_generate_dolo_flows_integrity
       - name: Restore private incremental scan state
         id: state
         if: ${{ matrix.checkpoint != '' }}

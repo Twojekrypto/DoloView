@@ -651,6 +651,19 @@ class GenerateDoloFlowsIntegrityTests(unittest.TestCase):
         self.assertEqual(metadata["blockTimestamp"], 1_788_289_700)
         self.assertEqual(metadata["eventCount"], 2)
 
+    def test_eth_store_outage_restarts_both_trade_sides_at_the_original_block(self):
+        calls = []
+        def request(url, json, **kwargs):
+            calls.append(url)
+            self.assertIn("block: { number: 100 }", json["query"])
+            response = Mock(status_code=200)
+            response.json.return_value = ({"errors": [{"message": "Store error: database unavailable"}]} if url == "primary"
+                                          else {"data": {"_meta": {"block": {"number": 100, "timestamp": 1}}, "trades": []}})
+            return response
+        rows, meta = flows.fetch_dolomite_dolo_trades("eth", 100, request_fn=request, attempts=1,
+            subgraphs={"eth": {"url": "primary", "fallback_url": "backup"}})
+        self.assertEqual((rows, meta["status"], calls), ([], "complete", ["primary", "backup", "backup"]))
+
     def test_dolomite_trade_scan_fails_closed_on_malformed_event(self):
         def request_fn(_url, json, **_kwargs):
             response = Mock(status_code=200)
@@ -1316,7 +1329,7 @@ class GenerateDoloFlowsIntegrityTests(unittest.TestCase):
         workflow = (
             Path(__file__).resolve().parents[1]
             / ".github"
-            / "workflows"
+            / "workflow-reference"
             / "update-dolo-flows.yml"
         ).read_text()
 

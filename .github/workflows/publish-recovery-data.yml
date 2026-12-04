@@ -11,6 +11,7 @@ on:
       - fetch_dolo_price_history.py
       - scripts/recovery_borrow_feeds.py
       - fetch_liquidation_risk.py
+      - fetch_dolomite_total_supply_history.py
   workflow_dispatch:
     inputs:
       refresh_pnl:
