@@ -10,6 +10,7 @@ on:
       - scripts/recovery_cadence.py
       - fetch_dolo_price_history.py
       - scripts/recovery_borrow_feeds.py
+      - fetch_liquidation_risk.py
   workflow_dispatch:
     inputs:
       refresh_pnl:

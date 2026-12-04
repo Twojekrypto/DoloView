@@ -5,7 +5,7 @@ on:
     - cron: '13,43 * * * *'
   push:
     branches: [master]
-    paths: [.github/workflows/publish-revenue.yml, scripts/recovery_revenue.py, fetch_dolomite_revenue.py, audit_dolomite_revenue_onchain.py, fetch_veborrow_rebate_history.py]
+    paths: [.github/workflows/publish-revenue.yml, scripts/recovery_revenue.py, fetch_dolomite_revenue.py, audit_dolomite_revenue_onchain.py, fetch_veborrow_rebate_history.py, validate_data.py]
 permissions:
   contents: read
 concurrency:

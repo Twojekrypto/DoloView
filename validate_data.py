@@ -1033,6 +1033,29 @@ def _dolomite_total_supply_history_coverage(data):
     )
 
 
+def _adapter_rounding_reconciles(row, chains):
+    # The adapter independently rounds USD totals and individual chain amounts.
+    # This exception only applies to raw adapter rows, before any onchain corrections.
+    if not chains or row.get("borrowFeeRebateUSD", 0) != 0 or any(
+        c.get("source") or c.get("borrowFeeRebateUSD", 0) != 0 for c in chains
+    ):
+        return False
+    for entry in (row, *chains):
+        fees, net, supply = (entry.get(k) for k in ("feesUSD", "revenueUSD", "supplySideRevenueUSD"))
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in (fees, net, supply)):
+            return False
+        if entry.get("grossRevenueUSD", net) != net or not math.isclose(fees - net, supply, rel_tol=0, abs_tol=0.000002):
+            return False
+    for key in ("feesUSD", "revenueUSD"):
+        total = row[key]
+        parts = [chain[key] for chain in chains]
+        # A nonzero whole-dollar observation may differ from its source by at most 50 cents.
+        bound = 0.5 * sum(v > 0 and float(v).is_integer() for v in (total, *parts))
+        if abs(total - sum(parts)) > bound + 0.000002:
+            return False
+    return True
+
+
 def _dolomite_revenue_series_valid(data):
     rows = data.get("series", [])
     if len(rows) < 30:
@@ -1070,7 +1093,11 @@ def _dolomite_revenue_series_valid(data):
             or not _nearly_equal(rebate, chain_rebate, abs_tol=1)
             or not _nearly_equal(revenue, chain_revenue, abs_tol=1)
             or not _nearly_equal(supply_side, chain_supply_side, abs_tol=1)
-        ):
+        ) and not _adapter_rounding_reconciles(row, list(chain_values.values())):
+            print(f"Revenue breakdown mismatch on {row.get('date')}: "
+                  f"fees {fees} vs {chain_fees}, gross {gross_revenue} vs {chain_gross}, "
+                  f"rebates {rebate} vs {chain_rebate}, net {revenue} vs {chain_revenue}, "
+                  f"supply {supply_side} vs {chain_supply_side}")
             return False
         if not row.get("date") or not isinstance(row.get("chains", {}), dict):
             return False

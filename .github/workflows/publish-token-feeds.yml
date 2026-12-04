@@ -80,6 +80,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The cadence dispatcher can start both workflows together. Prefer its new
+          # verified artifact, leaving the collector's incremental catch-up as fallback.
+          active=$(gh run list --workflow publish-vedolo-flows.yml --branch master --limit 5 --json status,databaseId --jq '[.[] | select(.status != "completed")][0].databaseId // empty')
+          if [ -n "$active" ]; then
+            timeout 240s gh run watch "$active" --interval 15 --exit-status ||
+              echo "::notice::Checking the latest completed veDOLO history"
+          fi
           prior=$(gh run list --workflow publish-vedolo-flows.yml --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [ -n "$prior" ]; then
             gh run download "$prior" --name verified-vedolo-flows --dir "$RUNNER_TEMP/vedolo-flows" ||

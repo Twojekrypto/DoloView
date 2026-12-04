@@ -75,7 +75,8 @@ CHAINS = {
         "label": "Ethereum",
         "explorer": "https://etherscan.io/address/",
         "rpc": "https://eth.drpc.org",
-        "rpc_fallbacks": ["https://eth.llamarpc.com", "https://cloudflare-eth.com"],
+        "rpc_fallbacks": ["https://ethereum-rpc.publicnode.com", "https://eth.api.onfinality.io/public",
+                          "https://eth.llamarpc.com", "https://cloudflare-eth.com"],
     },
     "xlayer": {
         "subgraph_name": "dolomite-x-layer",
@@ -411,6 +412,10 @@ query($txs: [String!], $feeAgent: String!) {
 
 # ─── Helper Functions ─────────────────────────────────────────────────────────
 
+class SubgraphStoreUnavailable(RuntimeError):
+    """A temporary database fault reported in a successful HTTP response."""
+
+
 def graphql_request(url, query, variables=None, retries=3):
     """Send a GraphQL request and return the JSON response."""
     payload = {"query": query}
@@ -433,17 +438,23 @@ def graphql_request(url, query, variables=None, retries=3):
             with urllib.request.urlopen(req, timeout=60) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
                 if result.get("errors"):
+                    errors = result["errors"]
+                    if isinstance(errors, list) and all(
+                        isinstance(error, dict) and "store error: database unavailable" in str(error.get("message", "")).lower()
+                        for error in errors
+                    ):
+                        raise SubgraphStoreUnavailable("Subgraph database unavailable")
                     raise RuntimeError(f"GraphQL errors: {result['errors']}")
                 if not isinstance(result.get("data"), dict) or not result["data"]:
                     raise RuntimeError("GraphQL response has no data object")
                 if any(value is None for value in result["data"].values()):
                     raise RuntimeError("GraphQL response has a null query result")
                 return result["data"]
-        except (urllib.error.URLError, urllib.error.HTTPError) as e:
+        except (urllib.error.URLError, SubgraphStoreUnavailable) as e:
             print(f"  ⚠️  Request failed (attempt {attempt+1}/{retries}): {e}")
-            if attempt < retries - 1:
-                time.sleep(2 ** attempt)
-    raise RuntimeError(f"GraphQL request failed after {retries} attempts")
+            if attempt == retries - 1:
+                raise RuntimeError(f"GraphQL request failed after {retries} attempts") from e
+            time.sleep(2 ** attempt * (5 if isinstance(e, SubgraphStoreUnavailable) else 1))
 
 
 def safe_float(value, default=0.0):

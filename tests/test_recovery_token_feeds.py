@@ -55,6 +55,30 @@ class TokenFeedPublicationTests(unittest.TestCase):
                     self.assertEqual(json.loads((root / feeds.FLOW_INPUT).read_bytes())['target_block'], max(block, 100))
                 validate.assert_any_call(b'{"target_block": 120}', {'target_block': 100})
 
+    def test_inventory_catches_up_a_reused_or_expiring_flow_block(self):
+        for block, age, completed in ((11, 0, True), (10, 0, True), (11, 14000, True), (10, 0, False)):
+            with self.subTest(block=block, age=age, completed=completed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = root / feeds.FLOW_INPUT
+                path.write_text(json.dumps({'target_block': block}))
+                (root / 'vedolo_holders.json').write_text('{"snapshot_block":10}')
+                def scan(*args, **kwargs):
+                    path.write_text('{"target_block":12}')
+                    (root / 'vedolo_flows_run_status.json').write_text(json.dumps({'target_block': 12, 'completed': completed}))
+                with patch.object(feeds, 'ROOT', root), patch.object(feeds.time, 'time', return_value=20000), \
+                        patch.object(feeds, 'block_timestamp', return_value=20000-age), \
+                        patch.object(feeds, 'validate_vedolo_flows', side_effect=lambda raw, *_: json.loads(raw)), \
+                        patch.object(feeds, 'require_fresh_source') as fresh, patch.object(feeds, 'run', side_effect=scan) as run:
+                    if not completed:
+                        with self.assertRaisesRegex(ValueError, 'did not complete'):
+                            feeds.advance_inventory_input()
+                        fresh.assert_not_called()
+                    else:
+                        feeds.advance_inventory_input()
+                        self.assertEqual(run.called, block == 10 or age == 14000)
+                        if run.called:
+                            fresh.assert_called_once_with('berachain', 12, 20000)
+
     def test_activity_report_requires_all_sources_to_agree(self):
         usd = {'total_txs': 2, 'total_usdc': 30.12}
         duration = {'total_exercises': 4, 'valid_durations': 4, 'distribution': {'< 1 month': 4}}

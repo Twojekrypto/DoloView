@@ -387,6 +387,26 @@ def refresh_verified_vedolo_input(candidate):
         path.write_bytes(raw)
 
 
+def advance_inventory_input():
+    path = ROOT / FLOW_INPUT
+    baseline = validate_vedolo_flows(path.read_bytes())
+    block = baseline['target_block']
+    previous_block = json.loads((ROOT / 'vedolo_holders.json').read_bytes())['snapshot_block']
+    # Reserve time for the inventory scan before its four-hour publication deadline.
+    if block > previous_block and 0 <= time.time() - block_timestamp('berachain', block) < 3 * 3600:
+        return
+    print('Advancing verified veDOLO history before pinning the inventory.', flush=True)
+    status_path = ROOT / 'vedolo_flows_run_status.json'
+    status_path.unlink(missing_ok=True)
+    run('generate_vedolo_flows.py', '--max-runtime-seconds', '1800', timeout=2000)
+    status = json.loads(status_path.read_bytes())
+    updated = validate_vedolo_flows(path.read_bytes(), baseline)
+    if (status.get('completed') is not True or status.get('target_block') != updated['target_block']
+            or updated['target_block'] <= previous_block):
+        raise ValueError('veDOLO catch-up did not complete a new verified inventory block')
+    require_fresh_source('berachain', updated['target_block'], int(time.time()))
+
+
 def verified_vedolo_population(flows, previous, holders, token_ids):
     """Reconcile the complete current on-chain population with lifecycle events."""
     mints = [(row['tokenId'], row['block']) for row in flows['locks'] if row['depositType'] in (1, 5)]
@@ -466,6 +486,7 @@ def collect(family, vedolo_flow_input=None):
         run('validate_data.py', 'dolo_holder_wallet_history.json', timeout=120)
     elif family == 'vedolo-inventory':
         refresh_verified_vedolo_input(vedolo_flow_input)
+        advance_inventory_input()
         run('scripts/recovery_token_feeds.py', 'inventory', family, timeout=5900)
         run('validate_vedolo_locked_history.py', '--flows', FLOW_INPUT, '--holders', 'vedolo_holders.json', timeout=180)
         run('generate_vedolo_vote_power_history.py', '--sync-stats', '--extend-at-inventory', timeout=1800)

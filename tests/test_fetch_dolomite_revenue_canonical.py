@@ -48,6 +48,23 @@ def series():
 
 
 class CanonicalRebateTest(unittest.TestCase):
+    def test_independent_adapter_rounding_preserves_the_published_totals(self):
+        # DeFiLlama, 27 November 2026: the raw component differences exceed $1.
+        chains = {name: {"feesUSD": fees, "revenueUSD": net, "supplySideRevenueUSD": round(fees-net, 6)}
+                  for name, fees, net in (("Arbitrum", 1147, 229), ("Berachain", 621, 126),
+                                         ("Ethereum", 50162, 10032), ("Mantle", 0.70, 0.11))}
+        row = {"feesUSD": 51931, "revenueUSD": 10386, "supplySideRevenueUSD": 41545, "chains": chains}
+        dataset = {"series": [dict(row, date=str(i), timestamp=i) for i in range(1, 31)]}
+        self.assertTrue(validation._dolomite_revenue_series_valid(dataset))
+        chains["Ethereum"]["supplySideRevenueUSD"] += 4
+        self.assertFalse(validation._dolomite_revenue_series_valid(dataset))
+        chains["Ethereum"]["supplySideRevenueUSD"] -= 4
+        chains["Ethereum"]["source"] = "onchain"
+        self.assertFalse(validation._dolomite_revenue_series_valid(dataset))
+        del chains["Ethereum"]["source"]
+        del chains["Arbitrum"]
+        self.assertFalse(validation._dolomite_revenue_series_valid(dataset))
+
     def test_raw_signed_deltas_conserve_both_chains_and_use_each_epoch_closing_price(self):
         data = revenue.canonical_borrow_fee_rebate_data(canonical_history())
         self.assertEqual(set(data["chains"]), {"Berachain", "Arbitrum"})

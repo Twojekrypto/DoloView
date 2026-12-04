@@ -2,7 +2,7 @@ import json
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest.mock import patch
 
 import fetch_liquidation_risk as risk
@@ -190,6 +190,15 @@ class RiskEarningsSourceTests(unittest.TestCase):
         with patch.object(risk.urllib.request, "urlopen", return_value=Response()):
             with self.assertRaises(RuntimeError):
                 risk.graphql_request("https://example.invalid", "query")
+
+    def test_temporary_store_fault_retries_same_query_without_accepting_partial_data(self):
+        responses = [
+            BytesIO(b'{"errors":[{"message":"Store error: database unavailable"}],"data":{"accounts":[]}}'),
+            BytesIO(b'{"data":{"accounts":[1]}}'),
+        ]
+        with patch.object(risk.urllib.request, "urlopen", side_effect=responses) as fetch, patch.object(risk.time, "sleep"):
+            self.assertEqual(risk.graphql_request("https://example.invalid", "query"), {"accounts": [1]})
+            self.assertEqual(fetch.call_args_list[0].args[0].data, fetch.call_args_list[1].args[0].data)
 
     def test_transport_exhaustion_cannot_look_like_an_empty_terminal_page(self):
         with patch.object(risk.urllib.request, "urlopen", side_effect=urllib.error.URLError("offline")), patch.object(risk.time, "sleep"):
