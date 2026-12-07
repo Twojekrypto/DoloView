@@ -184,6 +184,35 @@ class CapitalRecoveryTests(unittest.TestCase):
         ctx={(e['txHash'],e['logIndex']):{'id':'op','prices':{'1':3}} for e in events}
         self.assertIsNone(mixed_capital_proof({},events,OWNER,str(2**255+7),ctx))
 
+    def test_liquidation_boundary_does_not_certify_an_unproved_router_payout(self):
+        from unittest.mock import patch
+        from fetch_borrow_position_pnl import recover_capital, row_flows
+        number=str(2**255+7)
+        liq=self.event('liquidation',2,'1',120,120)
+        payout=self.event('withdraw',3,'1',-120,0)
+        tx=liq['txHash']
+        source=type('Source',(),{'chain':'arbitrum',
+            'rpc':lambda self, method, params, block: '0x'+word(int('2a059d6d682e5fb1226eb8bc2977b512698c2404',16))})()
+        liq['blockHash']=payout['blockHash']='0x'+'b'*64
+        ctx={(tx,i):{'id':tx+':0x1','prices':{'1':10},'operator':'0x8564f36e53ac4f16a2c0b8449cf98d51c3438efd'} for i in (2,3)}
+        with patch('fetch_borrow_position_pnl.liquidation_keeper_proof', return_value=None), \
+             patch('fetch_borrow_position_pnl.liquidation_fee_proof', return_value={'kind':'isolation_liquidation_no_rake'}):
+            payout['routeAddress']='0x'+'2'*40
+            proofs,certified=recover_capital(source,{},[liq,payout],OWNER,number,ctx,{tx})
+            self.assertEqual((proofs,certified),([],set()))
+            self.assertEqual(len(row_flows([liq,payout],OWNER,number,ctx,proofs)),1)
+
+            payout['routeAddress']=OWNER
+            proofs,certified=recover_capital(source,{},[liq,payout],OWNER,number,ctx,{tx})
+            self.assertEqual(certified,{tx})
+            self.assertEqual(proofs[-1]['withdrawals'],[{'logIndex':3,'recipient':OWNER}])
+
+            payout['legs'][0]['delta']=0
+            proofs,certified=recover_capital(source,{},[liq,payout],OWNER,number,ctx,{tx})
+            self.assertEqual(certified,{tx})
+            self.assertEqual(proofs[-1]['withdrawals'],[])
+            self.assertEqual(row_flows([liq,payout],OWNER,number,ctx,proofs),[])
+
     def test_liquidation_fee_formula_and_recipient_must_both_match(self):
         from fetch_borrow_position_pnl import liquidation_fee_proof
         e=self.event('liquidation',1,'1',110,110)

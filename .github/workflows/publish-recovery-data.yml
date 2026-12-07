@@ -7,6 +7,8 @@ on:
       - .github/workflows/publish-recovery-data.yml
       - scripts/build_recovery_pages_data.py
       - scripts/recovery_market_feeds.py
+      - generate_wlfi_markets.py
+      - config/wlfi_markets.json
       - scripts/recovery_cadence.py
       - fetch_dolo_price_history.py
       - scripts/recovery_borrow_feeds.py

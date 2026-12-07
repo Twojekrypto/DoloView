@@ -127,6 +127,20 @@ class RpcCompletenessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reader.multicall([b'1234'], 123)
 
+    def test_stale_index_restarts_on_backup_without_relaxing_reconciliation(self):
+        from unittest.mock import patch
+        config = {'subgraph': 'primary', 'fallbackSubgraph': 'backup'}
+        with patch.object(producer, 'SnapshotReader') as reader:
+            reader.return_value.collect.side_effect = [producer.SubgraphUnavailable('Stale subgraph head'), 'verified']
+            self.assertEqual(producer.collect_snapshot(config), 'verified')
+            self.assertEqual([call.args[0]['subgraph'] for call in reader.call_args_list], ['primary', 'backup'])
+
+        with patch.object(producer, 'SnapshotReader') as reader:
+            reader.return_value.collect.side_effect = ValueError('Subgraph/RPC block identity mismatch')
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                producer.collect_snapshot(config)
+            reader.assert_called_once_with(config)
+
     def test_unhealthy_subgraph_fails_before_any_chain_read(self):
         config = json.loads((Path(producer.__file__).parent / 'config/wlfi_markets.json').read_text())
         class Reader(producer.SnapshotReader):

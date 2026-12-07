@@ -191,6 +191,10 @@ def calldata(signature, types, values):
     return keccak(text=signature)[:4] + encode(types, values)
 
 
+class SubgraphUnavailable(ValueError):
+    """The index is unreachable, stale, or reporting indexing errors."""
+
+
 class SnapshotReader:
     def __init__(self, config, rpc=None):
         self.config = config
@@ -207,7 +211,7 @@ class SnapshotReader:
                 return result['data']
             except (OSError, ValueError) as exc:
                 if attempt + 1 == self.config['requestAttempts']:
-                    raise RuntimeError('WLFI subgraph request failed') from exc
+                    raise SubgraphUnavailable('WLFI subgraph request failed') from exc
                 time.sleep(attempt + 1)
 
     def multicall(self, calls, block):
@@ -225,9 +229,11 @@ class SnapshotReader:
 
     def collect(self):
         meta = self.graph('{_meta{block{number hash timestamp} hasIndexingErrors}}')['_meta']
-        require(meta.get('hasIndexingErrors') is False, 'Unhealthy subgraph')
+        if meta.get('hasIndexingErrors') is not False:
+            raise SubgraphUnavailable('Unhealthy subgraph')
         head = meta['block']; block = integer(head['number'], 'source block')
-        require(-300 <= time.time() - integer(head['timestamp'], 'source time') <= self.config['maxSourceAgeSeconds'], 'Stale subgraph head')
+        if not -300 <= time.time() - integer(head['timestamp'], 'source time') <= self.config['maxSourceAgeSeconds']:
+            raise SubgraphUnavailable('Stale subgraph head')
         rpc_head = self.rpc.call('eth_getBlockByNumber', [hex(block), False])
         require(rpc_head and int(rpc_head['number'], 16) == block and int(rpc_head['timestamp'], 16) == head['timestamp']
                 and rpc_head['hash'].lower() == str(head['hash']).lower(), 'Subgraph/RPC block identity mismatch')
@@ -276,6 +282,19 @@ class SnapshotReader:
         return head, state, accounts, markets, balances
 
 
+def collect_snapshot(config):
+    try:
+        return SnapshotReader(config).collect()
+    except SubgraphUnavailable as exc:
+        fallback = config.get('fallbackSubgraph')
+        if not fallback:
+            raise
+        # Restart from the alternate index's verified block. Do not mix pages
+        # or retry structural/on-chain reconciliation errors on another source.
+        print(f'WLFI Markets: {exc}; restarting on the backup index')
+        return SnapshotReader(dict(config, subgraph=fallback)).collect()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path('config/wlfi_markets.json'))
@@ -287,7 +306,7 @@ def main():
         require(config['version'] == 1 and 1 <= config['batchSize'] <= 100
                 and 1 <= config['pageSize'] <= 1000 and 1 <= config['maxAccountPages'] <= 100
                 and 1 <= config['requestAttempts'] <= 5 and config['maxSourceAgeSeconds'] > 0, 'Invalid WLFI config')
-        evidence = SnapshotReader(config).collect()
+        evidence = collect_snapshot(config)
         snapshot = build_snapshot(*evidence, max_source_age_seconds=config['maxSourceAgeSeconds'])
         if args.evidence_dir:
             args.evidence_dir.mkdir(parents=True, exist_ok=True)

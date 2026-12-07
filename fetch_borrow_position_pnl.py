@@ -515,6 +515,35 @@ def liquidation_keeper_proof(source,opening,events,owner,number,contexts):
     return proof
 
 
+def liquidation_boundary_proof(tx, events, owner, number, fee_logs, *, allow_withdrawals):
+    """Certify only movements whose raw account boundaries are known."""
+    transfers, withdrawals = [], []
+    for event in events:
+        kind, index = event['kind'], event['logIndex']
+        if kind in ('trade', 'liquidation', 'vaporization') or index in fee_logs:
+            continue
+        if kind == 'transfer':
+            left, right = event['legs']
+            if (left['owner'] != owner or right['owner'] != owner or left['account'] == right['account']
+                    or number not in (left['account'], right['account'])
+                    or left['delta'] != -right['delta'] or right['delta'] <= 0):
+                return None
+            transfers.append(dict(logIndex=index, marketId=left['market'], fromOwner=left['owner'],
+                                  fromAccount=left['account'], toOwner=right['owner'], toAccount=right['account'],
+                                  amountWeiRaw=str(right['delta'])))
+        elif kind == 'withdraw' and allow_withdrawals:
+            leg, = event['legs']
+            if leg['delta'] == 0:
+                continue
+            if (leg['owner'], leg['account']) != (owner, number) or leg['delta'] > 0 or event['routeAddress'] != owner:
+                return None
+            withdrawals.append(dict(logIndex=index, recipient=owner))
+        else:
+            return None
+    return dict(kind='liquidation_raw_position_boundary', transactionHash=tx, owner=owner, accountNumber=number,
+                eventRefs=[tx+':'+str(e['logIndex']) for e in events], transfers=transfers, withdrawals=withdrawals)
+
+
 def recover_capital(source,opening,events,owner,number,contexts,liquidation_txs):
     """Build operation proofs first; unproved groups retain the old guard."""
     keeper=vaporization_keeper_proof(opening,events,owner,number,contexts)
@@ -550,20 +579,12 @@ def recover_capital(source,opening,events,owner,number,contexts,liquidation_txs)
                     proof=isolation_liquidation_proof(transaction or {},event)
                 if proof is None:valid=False;break
                 transaction_proofs.append(proof)
-            # Expiry/trade liquidation: only exact same-owner raw-account
-            # transfers, with no standalone fee or owner cash action.
-            if not solids:
-                valid=all(e['kind'] in ('trade','liquidation','vaporization','transfer') and (e['kind']!='transfer' or len(e['legs'])==2 and all(l['owner']==owner for l in e['legs']) and e['legs'][0]['account']!=e['legs'][1]['account'] and sum(l['delta'] for l in e['legs'])==0) for e in evs)
             if valid:
-                proofs+=transaction_proofs
-                fee_logs={p['transferLogIndex'] for p in transaction_proofs if p['kind']=='liquidation_protocol_fee'}
-                transfers=[];withdrawals=[]
-                for event in evs:
-                    if event['kind']=='transfer' and event['logIndex'] not in fee_logs:
-                        a,b=event['legs'];transfers.append(dict(logIndex=event['logIndex'],marketId=a['market'],fromOwner=a['owner'],fromAccount=a['account'],toOwner=b['owner'],toAccount=b['account'],amountWeiRaw=str(b['delta'])))
-                    elif event['kind']=='withdraw':withdrawals.append(dict(logIndex=event['logIndex'],recipient=event['routeAddress']))
-                proofs.append(dict(kind='liquidation_raw_position_boundary',transactionHash=tx,eventRefs=[tx+':'+str(e['logIndex']) for e in evs],owner=owner,accountNumber=number,transfers=transfers,withdrawals=withdrawals))
-                certified_liquidations.add(tx)
+                fee_logs = {p['transferLogIndex'] for p in transaction_proofs if p['kind'] == 'liquidation_protocol_fee'}
+                boundary = liquidation_boundary_proof(tx, evs, owner, number, fee_logs, allow_withdrawals=bool(solids))
+                if boundary:
+                    proofs.extend([*transaction_proofs, boundary])
+                    certified_liquidations.add(tx)
         for event in evs:
             for leg in event['legs']:
                 if (leg['owner'],leg['account'])==(owner,number):
@@ -740,7 +761,7 @@ def collect_chain(chain,cache,target,include_activity=False):
                  historicalSizeMethod='max_observed_boundary_operation_gross_exposure_or_verified_flow',openingBalances=public_balances(a),closingBalances=public_balances(z),
                  tokens=sorted({tokens[m]['symbol'] for m in set(op)|set(cp)|{l['market'] for e in evs for l in e['legs'] if l['owner']==owner and l['account']==number} if m in tokens}),
                  totalInflowUsdExact=from_usd36(sum(f['usd36'] for f in flows if f['usd36']>0)) if all(f['usd36'] is not None for f in flows) else None,totalOutflowUsdExact=from_usd36(-sum(f['usd36'] for f in flows if f['usd36']<0)) if all(f['usd36'] is not None for f in flows) else None,eventCount=len(evs),externalFlowCount=len(flows),returnProof=public_return_proof(flows) if perf['return']['status']=='verified' else [],provenance={'endpointMethod':'graph_par_rpc_current_index_oracle','eventRangeComplete':True,'endingParReconciled':ending==cp,'flowMethod':'operation_oracle_proven_capital_v2','valuationMethod':'official_oracle_formula_reconstruction' if any(b.get('valuationRef') for point in (a,z) if point for b in point['balances']) else 'protocol_market_oracle','boundaryGetterAudited':False,'boundaryBalancesHash':digest({'opening':a,'closing':z})},**perf)
-        row.update(capitalProof=capital_proofs,capitalFlowProof=public_capital_flows(flows) if capital_proofs else [])
+        row.update(capitalProof=capital_proofs,capitalFlowProof=public_capital_flows(flows) if capital_proofs and perf['pnl']['status']=='verified' else [])
         if include_activity:
             from borrow_pnl_activity import export_position,ActivityUnavailable
             try:activity_positions[aid]=export_position(op,cp,evs,owner,number,contexts,a,z,opening_marks,closing_marks)
