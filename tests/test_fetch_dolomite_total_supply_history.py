@@ -20,6 +20,26 @@ class DolomiteTotalSupplyHistoryTest(unittest.TestCase):
                  for day, row in enumerate(previous_rows[-30:])]
         return module, previous, fresh, start + 89 * 86400 + 3600
 
+    def test_chain_history_keeps_daily_archive_and_excludes_stale_intraday_values(self):
+        module = self.history_module()
+        day = 86400
+        chains = sorted(module.ACTIVE_ASSETS_CHAINS)
+        histories = [
+            {"chain": name, "currentSupplyUsd": 100, "points": {2*day: 100+i, 3*day: 110+i},
+             "borrowPoints": {2*day: 40, 3*day: 42}}
+            for i, name in enumerate(chains)
+        ]
+        current = {"last_updated": "1970-01-04T01:00:00Z", "staleChains": ["Ethereum"],
+                   "currentChainTvls": {chain+suffix: value for chain in chains
+                                        for suffix, value in (("", 80), ("-borrowed", 50))}}
+        history = module.build_chain_history(histories, [2*day, 3*day], current,
+            {"ethereum": [[day, 96, 38], [day+3, 99, 39], [2*day, 1, 0]]})
+        self.assertEqual(set(history), {chain.lower() for chain in chains})
+        self.assertEqual(history["ethereum"][0], [day, 96, 38])
+        self.assertEqual(history["ethereum"][-1], [3*day, 112, 42])
+        self.assertEqual(history["berachain"][-1], [3*day+3600, 130, 50])
+        self.assertEqual(history["arbitrum"][0], [2*day, 100, 40])
+
     def test_rolling_30_days_preserve_verified_official_archive(self):
         module, previous, fresh, now = self.rolling_fixture()
         rows = module.preserve_official_history(fresh, previous, 'totalSupply', now)

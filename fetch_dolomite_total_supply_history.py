@@ -479,6 +479,37 @@ def preserve_official_history(fresh_rows, previous, metric, current_timestamp):
             for timestamp in merged_dates]
 
 
+def build_chain_history(histories, dates, current, previous):
+    """Reuse complete official days; preserve each chain's verified daily archive."""
+    by_chain = {}
+    current_timestamp = _snapshot_timestamp(current["last_updated"])
+    current_values = current.get("currentChainTvls", {})
+    stale_chains = {str(chain).lower() for chain in current.get("staleChains", [])}
+    for chain in sorted(ACTIVE_ASSETS_CHAINS):
+        markets = [market for market in histories if market["chain"] == chain]
+        if not any(_decimal(market["currentSupplyUsd"]) > MIN_ACTIVE_SUPPLY_USD for market in markets):
+            continue
+        key = chain.lower()
+        # The current intraday point is replaced on each run; only daily points
+        # can become part of the archive.
+        archived = [row for row in previous.get(key, [])
+                    if row[0] % 86400 == 0 and row[0] < dates[0]]
+        fresh = []
+        for stamp in dates:
+            supply = sum(_decimal(market["points"].get(stamp)) for market in markets)
+            borrowed = sum(_decimal(market["borrowPoints"].get(stamp)) for market in markets)
+            if not 0 <= borrowed <= supply:
+                raise ValueError(f"{chain} history does not reconcile at {stamp}")
+            fresh.append([stamp, _json_number(supply), _json_number(borrowed)])
+        tvl = _decimal(current_values.get(chain))
+        borrowed = _decimal(current_values.get(f"{chain}-borrowed"))
+        if (key not in stale_chains and chain in current_values and f"{chain}-borrowed" in current_values
+                and tvl >= 0 and borrowed >= 0 and current_timestamp > dates[-1]):
+            fresh.append([current_timestamp, _json_number(tvl + borrowed), _json_number(borrowed)])
+        by_chain[key] = archived + fresh
+    return by_chain
+
+
 def main():
     llama_data = _read_json(DEFILLAMA_FILE)
     official_snapshot = _read_json(OFFICIAL_SNAPSHOT_FILE)
@@ -497,6 +528,10 @@ def main():
 
     official_supply_history = aggregate_market_histories(histories)
     official_tvl_history = aggregate_net_tvl_histories(histories)
+    chain_history = build_chain_history(
+        recent_histories, [row["date"] for row in official_supply_history],
+        official_snapshot, previous.get("chainHistory") or {},
+    )
     current_timestamp = _snapshot_timestamp(official_snapshot.get("last_updated"))
     refresh_start = official_supply_history[0]["date"]
     refresh_points = len(official_supply_history)
@@ -541,6 +576,7 @@ def main():
         "currentSupply": _json_number(current_supply),
         "tvl": tvl_history,
         "currentTvl": _json_number(current_tvl),
+        "chainHistory": chain_history,
         "officialWindowStart": official_supply_history[0]["date"],
         "officialRefreshWindowStart": refresh_start,
         "officialRefreshPointCount": refresh_points,
