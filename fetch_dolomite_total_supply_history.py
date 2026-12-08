@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Total Supply and Net TVL history from official Dolomite market metrics."""
+"""Build USD liquidity history using Dolomite market metrics and Berachain contract state."""
 
 import json
 import math
@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 import requests
+from eth_abi import decode, encode
+from eth_utils import keccak
 
 from fetch_dolomite_tvl import (
     ACTIVE_ASSETS_CHAINS,
@@ -17,6 +19,7 @@ from fetch_dolomite_tvl import (
     clean_price_map_from_api_prices,
     fetch_token_api_json,
 )
+from rpc_client import RpcClient, rpc_single_request
 
 
 DATA_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +34,11 @@ MIN_OFFICIAL_HISTORY_POINTS = 60
 MIN_OFFICIAL_REFRESH_POINTS = 30
 MAX_METRIC_STALENESS_SECONDS = 2 * 86400
 MAX_STALE_MARKET_SHARE = Decimal("0.001")
+BERACHAIN_MARGIN = "0x003Ca23Fd5F0ca87D01F6eC6CD14A8AE60c2b97D"
+MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
+# The contract cannot quote these retired markets. Only the audited residual
+# Wei balances are excludable. New supply or debt requires a working quote.
+BERACHAIN_UNPRICED_RESIDUALS = {16: 4995, 24: 1726737911501940}  # ylpumpBTC, xSolvBTC
 
 
 def _decimal(value):
@@ -479,7 +487,106 @@ def preserve_official_history(fresh_rows, previous, metric, current_timestamp):
             for timestamp in merged_dates]
 
 
-def build_chain_history(histories, dates, current, previous):
+def _calldata(signature, types=(), values=()):
+    return keccak(text=signature)[:4] + encode(types, values)
+
+
+def _berachain_day_block(rpc, timestamp):
+    def block_info(tag):
+        header = rpc.call("eth_getBlockByNumber", [tag, False])
+        if not header:
+            raise ValueError(f"Berachain block {tag} is missing")
+        return int(header["number"], 16), int(header["timestamp"], 16)
+
+    high, high_time = block_info("latest")
+    if high_time <= timestamp:
+        raise ValueError("Berachain has not reached the daily boundary")
+    low, low_time = block_info(hex(max(0, high - 3 * (high_time - timestamp) - 120)))
+    if low_time > timestamp:
+        low, low_time = block_info("0x0")
+    if low_time > timestamp:
+        raise ValueError("Daily boundary precedes Berachain genesis")
+    while high - low > 1:
+        mid = low + (timestamp - low_time) * (high - low) // (high_time - low_time)
+        mid = max(low + 1, min(high - 1, mid))
+        number, mid_time = block_info(hex(mid))
+        if number != mid or not low_time <= mid_time <= high_time:
+            raise ValueError("Inconsistent Berachain block headers")
+        if mid_time <= timestamp:
+            low, low_time = mid, mid_time
+        else:
+            high, high_time = mid, mid_time
+    return low
+
+
+def bera_liquidity_usd(results, count):
+    if len(results) != 2 * count or any(not ok for ok, _ in results[::2]):
+        raise ValueError("Incomplete Berachain market state")
+    supply_raw = borrow_raw = 0
+    for market in range(count):
+        borrowed, supplied = decode(["uint128", "uint128"], results[2 * market][1])
+        quoted, price_data = results[2 * market + 1]
+        price = decode(["uint256"], price_data)[0] if quoted else 0
+        if not price and (borrowed or supplied > BERACHAIN_UNPRICED_RESIDUALS.get(market, 0)):
+            raise ValueError(f"Berachain market {market} has an unpriced balance")
+        supply_raw += supplied * price
+        borrow_raw += borrowed * price
+    if not 0 <= borrow_raw <= supply_raw > 0:
+        raise ValueError("Berachain supply and borrow totals do not reconcile")
+    # Dolomite oracle prices have 36 - tokenDecimals places. Wei supplies
+    # tokenDecimals, so the scale of their product is 10**36 for every token.
+    return Decimal(supply_raw).scaleb(-36), Decimal(borrow_raw).scaleb(-36)
+
+
+def fetch_berachain_day(timestamp):
+    rpc = RpcClient("berachain", timeout=8, retries_per_endpoint=1, quiet=True)
+    block = _berachain_day_block(rpc, timestamp)
+
+    def read(target, data):
+        response = rpc_single_request(
+            rpc.endpoints,
+            {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+             "params": [{"to": target, "data": "0x" + data.hex()}, hex(block)]},
+            timeout=10, retries_per_endpoint=1, quiet=True,
+            describe=f"Berachain liquidity at block {block}",
+        )
+        return bytes.fromhex(response["result"][2:])
+
+    count, = decode(["uint256"], read(BERACHAIN_MARGIN, _calldata("getNumMarkets()")))
+    calls = [(BERACHAIN_MARGIN, allow_failure, _calldata(signature, ["uint256"], [market]))
+             for market in range(count)
+             for signature, allow_failure in (("getMarketTotalWei(uint256)", False),
+                                              ("getMarketPrice(uint256)", True))]
+    abi = "(address,bool,bytes)[]"
+    results, = decode(["(bool,bytes)[]"], read(MULTICALL3, _calldata(
+        f"aggregate3({abi})", [abi], [calls],
+    )))
+    return block, *bera_liquidity_usd(results, count)
+
+
+def berachain_daily_history(dates, previous):
+    """Keep priced block snapshots immutable after they have been published."""
+    prior = {row[0]: tuple(row[1:]) for row in previous.get("chainHistory", {}).get("berachain", [])}
+    blocks = dict(previous.get("berachainOnchainBlocks", {}))
+    daily = {}
+    for stamp, block in blocks.items():
+        date = int(stamp)
+        supply, borrow = prior[date]
+        if (date % 86400 or type(block) is not int or block <= 0
+                or not 0 <= _decimal(borrow) <= _decimal(supply) > 0):
+            raise ValueError("Invalid previously verified Berachain archive")
+        daily[date] = (supply, borrow)
+
+    missing = [date for date in dates if date not in daily]
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for date, (block, supply, borrow) in zip(missing, executor.map(fetch_berachain_day, missing)):
+            blocks[str(date)] = block
+            daily[date] = (supply, borrow)
+    print(f"Berachain daily liquidity: {len(missing)} new onchain blocks, {len(blocks)} verified days")
+    return daily, blocks
+
+
+def build_chain_history(histories, dates, current, previous, bera_daily=None):
     """Reuse complete official days; preserve each chain's verified daily archive."""
     by_chain = {}
     current_timestamp = _snapshot_timestamp(current["last_updated"])
@@ -487,7 +594,8 @@ def build_chain_history(histories, dates, current, previous):
     stale_chains = {str(chain).lower() for chain in current.get("staleChains", [])}
     for chain in sorted(ACTIVE_ASSETS_CHAINS):
         markets = [market for market in histories if market["chain"] == chain]
-        if not any(_decimal(market["currentSupplyUsd"]) > MIN_ACTIVE_SUPPLY_USD for market in markets):
+        onchain = chain == "Berachain" and bera_daily is not None
+        if not onchain and not any(_decimal(market["currentSupplyUsd"]) > MIN_ACTIVE_SUPPLY_USD for market in markets):
             continue
         key = chain.lower()
         # The current intraday point is replaced on each run; only daily points
@@ -496,8 +604,11 @@ def build_chain_history(histories, dates, current, previous):
                     if row[0] % 86400 == 0 and row[0] < dates[0]]
         fresh = []
         for stamp in dates:
-            supply = sum(_decimal(market["points"].get(stamp)) for market in markets)
-            borrowed = sum(_decimal(market["borrowPoints"].get(stamp)) for market in markets)
+            if onchain:
+                supply, borrowed = bera_daily[stamp]
+            else:
+                supply = sum(_decimal(market["points"].get(stamp)) for market in markets)
+                borrowed = sum(_decimal(market["borrowPoints"].get(stamp)) for market in markets)
             if not 0 <= borrowed <= supply:
                 raise ValueError(f"{chain} history does not reconcile at {stamp}")
             fresh.append([stamp, _json_number(supply), _json_number(borrowed)])
@@ -510,12 +621,26 @@ def build_chain_history(histories, dates, current, previous):
     return by_chain
 
 
+def combine_chain_history(chain_history, dates):
+    supply = dict.fromkeys(dates, Decimal(0))
+    borrowed = dict.fromkeys(dates, Decimal(0))
+    for rows in chain_history.values():
+        for stamp, chain_supply, chain_borrowed in rows:
+            if stamp in supply:
+                supply[stamp] += _decimal(chain_supply)
+                borrowed[stamp] += _decimal(chain_borrowed)
+    return (
+        [{"date": stamp, "totalLiquidityUSD": _json_number(supply[stamp])} for stamp in dates],
+        [{"date": stamp, "totalLiquidityUSD": _json_number(supply[stamp] - borrowed[stamp])} for stamp in dates],
+    )
+
+
 def main():
     llama_data = _read_json(DEFILLAMA_FILE)
     official_snapshot = _read_json(OFFICIAL_SNAPSHOT_FILE)
     previous = _read_json(OUTPUT_FILE) if os.path.exists(OUTPUT_FILE) else {}
     markets = _load_market_definitions()
-    histories = _fetch_all_market_histories(markets)
+    histories = _fetch_all_market_histories([market for market in markets if market["chain"] != "Berachain"])
     current_supply = _decimal(official_snapshot.get("supplyLiquidity"))
     histories = refresh_market_coverage(histories, current_supply)
     recent_histories, stale_histories = split_recent_market_histories(histories)
@@ -526,12 +651,12 @@ def main():
         stale_histories,
     )
 
-    official_supply_history = aggregate_market_histories(histories)
-    official_tvl_history = aggregate_net_tvl_histories(histories)
+    dates = [row["date"] for row in aggregate_market_histories(histories)]
+    bera_daily, bera_blocks = berachain_daily_history(dates, previous)
     chain_history = build_chain_history(
-        recent_histories, [row["date"] for row in official_supply_history],
-        official_snapshot, previous.get("chainHistory") or {},
+        recent_histories, dates, official_snapshot, previous.get("chainHistory") or {}, bera_daily,
     )
+    official_supply_history, official_tvl_history = combine_chain_history(chain_history, dates)
     current_timestamp = _snapshot_timestamp(official_snapshot.get("last_updated"))
     refresh_start = official_supply_history[0]["date"]
     refresh_points = len(official_supply_history)
@@ -563,7 +688,7 @@ def main():
     )
     official_market_count = sum(
         1
-        for market in recent_histories
+        for market in recent_histories + [market for market in markets if market["chain"] == "Berachain"]
         if _decimal(market.get("currentSupplyUsd")) > MIN_ACTIVE_SUPPLY_USD
     )
     output = {
@@ -577,6 +702,7 @@ def main():
         "tvl": tvl_history,
         "currentTvl": _json_number(current_tvl),
         "chainHistory": chain_history,
+        "berachainOnchainBlocks": bera_blocks,
         "officialWindowStart": official_supply_history[0]["date"],
         "officialRefreshWindowStart": refresh_start,
         "officialRefreshPointCount": refresh_points,

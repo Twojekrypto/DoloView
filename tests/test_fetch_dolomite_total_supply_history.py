@@ -40,6 +40,64 @@ class DolomiteTotalSupplyHistoryTest(unittest.TestCase):
         self.assertEqual(history["berachain"][-1], [3*day+3600, 130, 50])
         self.assertEqual(history["arbitrum"][0], [2*day, 100, 40])
 
+    def test_onchain_days_replace_berachain_in_both_history_views(self):
+        module = self.history_module()
+        stamp = 86400
+        histories = [
+            {"chain": chain, "currentSupplyUsd": 100, "points": {stamp: 100},
+             "borrowPoints": {stamp: 40}}
+            for chain in ("Arbitrum", "Ethereum")
+        ]
+        current = {"last_updated": "1970-01-02T01:00:00Z", "currentChainTvls": {
+            "Berachain": 75, "Berachain-borrowed": 15}}
+        chain_history = module.build_chain_history(
+            histories, [stamp], current, {}, {stamp: (80, 14)},
+        )
+        self.assertEqual(chain_history["berachain"], [[stamp, 80, 14], [stamp + 3600, 90, 15]])
+        supply, tvl = module.combine_chain_history(chain_history, [stamp])
+        self.assertEqual(supply, [{"date": stamp, "totalLiquidityUSD": 280}])
+        self.assertEqual(tvl, [{"date": stamp, "totalLiquidityUSD": 186}])
+
+    def test_berachain_archive_reuses_only_days_with_onchain_block_proof(self):
+        module = self.history_module()
+        day = 86400
+        previous = {
+            "chainHistory": {"berachain": [[day, 50, 20], [2*day, 200, 15]]},
+            "berachainOnchainBlocks": {str(day): 100},
+        }
+        with mock.patch.object(module, "fetch_berachain_day", return_value=(200, 60, 16)) as fetch:
+            rows, blocks = module.berachain_daily_history([day, 2*day], previous)
+        fetch.assert_called_once_with(2*day)
+        self.assertEqual(rows, {day: (50, 20), 2*day: (60, 16)})
+        self.assertEqual(blocks, {str(day): 100, str(2*day): 200})
+
+    def test_berachain_usd_uses_oracle_scale_for_different_token_decimals(self):
+        module = self.history_module()
+        from eth_abi import encode
+
+        def result(types, values):
+            return (True, encode(types, values))
+
+        output = [
+            result(["uint128", "uint128"], [500_000, 3_000_000]),
+            result(["uint256"], [10**30]),
+            result(["uint128", "uint128"], [10**18, 2 * 10**18]),
+            result(["uint256"], [30 * 10**18]),
+        ]
+        self.assertEqual(module.bera_liquidity_usd(output, 2), (63, Decimal("30.5")))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            module.bera_liquidity_usd(output[:-1], 2)
+        with self.assertRaisesRegex(ValueError, "unpriced balance"):
+            module.bera_liquidity_usd(output[:3] + [result(["uint256"], [0])], 2)
+        empty_market = [result(["uint128", "uint128"], [0, 0]), (False, b"")]
+        retired_market = [result(["uint128", "uint128"], [0, 4995]), (False, b"")]
+        with_retired_market = output + 14 * empty_market + retired_market
+        self.assertEqual(module.bera_liquidity_usd(with_retired_market, 17), (63, Decimal("30.5")))
+        with self.assertRaisesRegex(ValueError, "unpriced balance"):
+            module.bera_liquidity_usd(with_retired_market[:-2] + [
+                result(["uint128", "uint128"], [0, 4996]), (False, b""),
+            ], 17)
+
     def test_rolling_30_days_preserve_verified_official_archive(self):
         module, previous, fresh, now = self.rolling_fixture()
         rows = module.preserve_official_history(fresh, previous, 'totalSupply', now)
