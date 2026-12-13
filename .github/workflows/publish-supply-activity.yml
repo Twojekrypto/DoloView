@@ -45,11 +45,6 @@ jobs:
 
   publish:
     needs: verify
-    runs-on: ubuntu-latest
     permissions:
-      contents: read
       actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run publish-recovery-data.yml --repo "$GITHUB_REPOSITORY" --ref master
+    uses: ./.github/workflows/request-recovery-publish.yml

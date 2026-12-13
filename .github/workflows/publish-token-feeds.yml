@@ -118,14 +118,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-      - name: Request publication of the verified feed
-        if: ${{ github.ref == 'refs/heads/master' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run publish-recovery-data.yml --repo "$GITHUB_REPOSITORY" --ref master
       - name: Save incremental scan progress
         if: ${{ always() && steps.state.outcome == 'success' }}
         uses: actions/cache/save@v5
         with:
           path: ${{ matrix.checkpoint }}
           key: ${{ steps.state.outputs.cache-primary-key }}
+
+  publish:
+    needs: collect
+    if: ${{ !cancelled() && needs.collect.result != 'skipped' && github.ref == 'refs/heads/master' }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/request-recovery-publish.yml

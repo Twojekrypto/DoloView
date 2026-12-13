@@ -25,7 +25,7 @@ on:
 
 concurrency:
   group: recovery-data-pages-publish
-  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read

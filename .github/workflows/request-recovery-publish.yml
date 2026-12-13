@@ -1,0 +1,31 @@
+name: Request publication of verified DoloView data
+
+on:
+  workflow_call:
+
+permissions:
+  actions: write
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: recovery-data-publish-requests
+      queue: max
+    steps:
+      - name: Reuse an already queued publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          workflow=publish-recovery-data.yml
+          queued=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+            -f branch=master -f per_page=30 \
+            --jq 'any(.workflow_runs[]; .status == "queued" or .status == "pending" or .status == "requested")')
+          if [ "$queued" = true ]; then
+            echo 'Publication already queued. It will collect the latest verified artifacts.'
+            exit 0
+          fi
+          # A running publication may already have selected its input artifacts.
+          gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref master
