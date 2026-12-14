@@ -237,21 +237,27 @@ def merge_total_supply_histories(
     )
 
 
+def _liquidity(value):
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError("Missing or invalid liquidity") from exc
+    if not number.is_finite() or number < 0:
+        raise ValueError("Missing or invalid liquidity")
+    return number
+
+
 def _parse_metric_rows(rows):
     supply_points = {}
     borrow_points = {}
     for row in rows or []:
         try:
             timestamp = int(row.get("timestamp") or 0)
+            supply = _liquidity(row.get("supplyLiquidityUSD"))
+            borrowed = _liquidity(row.get("borrowLiquidityUSD"))
         except (AttributeError, TypeError, ValueError):
             continue
-        supply = _decimal(
-            row.get("supplyLiquidityUSD") if isinstance(row, dict) else None
-        )
-        borrowed = _decimal(
-            row.get("borrowLiquidityUSD") if isinstance(row, dict) else None
-        )
-        if timestamp > 0 and supply >= 0 and borrowed >= 0:
+        if timestamp > 0:
             supply_points[timestamp] = supply
             borrow_points[timestamp] = borrowed
     return supply_points, borrow_points
@@ -491,32 +497,115 @@ def _calldata(signature, types=(), values=()):
     return keccak(text=signature)[:4] + encode(types, values)
 
 
-def _berachain_day_block(rpc, timestamp):
+def _day_block(rpc, timestamp):
     def block_info(tag):
         header = rpc.call("eth_getBlockByNumber", [tag, False])
         if not header:
-            raise ValueError(f"Berachain block {tag} is missing")
+            raise ValueError(f"Daily block {tag} is missing")
         return int(header["number"], 16), int(header["timestamp"], 16)
 
     high, high_time = block_info("latest")
     if high_time <= timestamp:
-        raise ValueError("Berachain has not reached the daily boundary")
-    low, low_time = block_info(hex(max(0, high - 3 * (high_time - timestamp) - 120)))
+        raise ValueError("Chain has not reached the daily boundary")
+    low, low_time = block_info(hex(max(0, high - 8 * (high_time - timestamp) - 120)))
     if low_time > timestamp:
         low, low_time = block_info("0x0")
     if low_time > timestamp:
-        raise ValueError("Daily boundary precedes Berachain genesis")
+        raise ValueError("Daily boundary precedes chain genesis")
+    # Limit interpolation when many consecutive L2 blocks share a timestamp.
+    attempts = 0
     while high - low > 1:
         mid = low + (timestamp - low_time) * (high - low) // (high_time - low_time)
+        attempts += 1
+        if attempts > 5:
+            mid = (low + high) // 2
         mid = max(low + 1, min(high - 1, mid))
         number, mid_time = block_info(hex(mid))
         if number != mid or not low_time <= mid_time <= high_time:
-            raise ValueError("Inconsistent Berachain block headers")
+            raise ValueError("Inconsistent block headers")
         if mid_time <= timestamp:
             low, low_time = mid, mid_time
         else:
             high, high_time = mid, mid_time
     return low
+
+
+def subgraph_day_totals(data, block):
+    """The historical market list and both liquidity metrics must describe one block."""
+    if data["_meta"]["block"]["number"] != block:
+        raise ValueError("Wrong block for historical liquidity")
+    count = int(data["dolomiteMargins"][0]["numberOfMarkets"])
+    tokens = data["tokens"]
+    if count <= 0 or sorted(int(t["marketId"]) for t in tokens) != list(range(count)):
+        raise ValueError("Incomplete historical market list")
+    supply = borrowed = Decimal(0)
+    for token in tokens:
+        supply += _liquidity(token["supplyLiquidityUSD"])
+        borrowed += _liquidity(token["borrowLiquidityUSD"])
+    if not 0 <= borrowed <= supply > 0:
+        raise ValueError("Invalid historical liquidity totals")
+    return supply, borrowed
+
+
+def fetch_subgraph_day(chain, timestamp):
+    rpc = RpcClient(chain.lower(), timeout=6, retries_per_endpoint=1, quiet=True)
+    block = _day_block(rpc, timestamp)
+    query = """query HistoricalLiquidity($block:Int!) {
+      _meta(block:{number:$block}) { block { number } }
+      dolomiteMargins(first:1,block:{number:$block}) { numberOfMarkets }
+      tokens(first:1000,block:{number:$block}) { marketId supplyLiquidityUSD borrowLiquidityUSD }
+    }"""
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                ACTIVE_ASSETS_CHAINS[chain],
+                json={"query": query, "variables": {"block": block}}, timeout=12,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("errors"):
+                raise ValueError("Partial historical response")
+            return block, *subgraph_day_totals(payload["data"], block)
+        except (requests.RequestException, ValueError, TypeError, KeyError, IndexError):
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
+
+
+def verify_chain_days(chain_history, histories, dates, previous):
+    """Recheck gaps and sharp falls at the UTC cutoff. Never smooth a real decline."""
+    verified = {}
+    for chain in ("Ethereum", "Arbitrum"):
+        key = chain.lower()
+        if key not in chain_history:
+            continue
+        proofs = previous.get("subgraphDayBlocks", {}).get(key, {})
+        cached = {r[0]: r[1:] for r in previous.get("chainHistory", {}).get(key, [])}
+        missing = set()
+        for market in histories:
+            points = market["points"]
+            if market["chain"] == chain and points:
+                first = min(points)
+                missing.update(d for d in dates if d >= first and d not in points)
+        last = None
+        for row in chain_history[key]:
+            stamp, supply, borrowed = row
+            if stamp % 86400:
+                continue
+            block = proofs.get(str(stamp))
+            if block is not None:
+                supply, borrowed = cached[stamp]
+            elif (stamp in missing or supply <= 0 or borrowed > supply or
+                  (last and (2 * supply < last[0] or 2 * borrowed < last[1]))):
+                block, supply, borrowed = fetch_subgraph_day(chain, stamp)
+                print(f"Verified {chain} liquidity for {stamp} at block {block}")
+            if block is not None:
+                if type(block) is not int or block <= 0 or not 0 <= borrowed <= supply > 0:
+                    raise ValueError("Invalid verified historical day")
+                verified.setdefault(key, {})[str(stamp)] = block
+                row[1:] = [_json_number(supply), _json_number(borrowed)]
+            last = row[1:]
+    return verified
 
 
 def bera_liquidity_usd(results, count):
@@ -540,7 +629,7 @@ def bera_liquidity_usd(results, count):
 
 def fetch_berachain_day(timestamp):
     rpc = RpcClient("berachain", timeout=8, retries_per_endpoint=1, quiet=True)
-    block = _berachain_day_block(rpc, timestamp)
+    block = _day_block(rpc, timestamp)
 
     def read(target, data):
         response = rpc_single_request(
@@ -600,7 +689,7 @@ def build_chain_history(histories, dates, current, previous, bera_daily=None):
         key = chain.lower()
         # The current intraday point is replaced on each run; only daily points
         # can become part of the archive.
-        archived = [row for row in previous.get(key, [])
+        archived = [list(row) for row in previous.get(key, [])
                     if row[0] % 86400 == 0 and row[0] < dates[0]]
         fresh = []
         for stamp in dates:
@@ -609,7 +698,7 @@ def build_chain_history(histories, dates, current, previous, bera_daily=None):
             else:
                 supply = sum(_decimal(market["points"].get(stamp)) for market in markets)
                 borrowed = sum(_decimal(market["borrowPoints"].get(stamp)) for market in markets)
-            if not 0 <= borrowed <= supply:
+            if onchain and not 0 <= borrowed <= supply:
                 raise ValueError(f"{chain} history does not reconcile at {stamp}")
             fresh.append([stamp, _json_number(supply), _json_number(borrowed)])
         tvl = _decimal(current_values.get(chain))
@@ -652,14 +741,31 @@ def main():
     )
 
     dates = [row["date"] for row in aggregate_market_histories(histories)]
+    current_timestamp = _snapshot_timestamp(official_snapshot["last_updated"])
+    if (any(d % 86400 for d in dates) or dates[-1] > current_timestamp
+            or current_timestamp - dates[-1] > MAX_METRIC_STALENESS_SECONDS
+            or dates[-1] - dates[0] < (MIN_OFFICIAL_REFRESH_POINTS - 1) * 86400):
+        raise ValueError("Incomplete or stale daily market window")
+    # Keep every UTC day, including gaps shared by all established markets.
+    dates = list(range(dates[0], dates[-1] + 1, 86400))
     bera_daily, bera_blocks = berachain_daily_history(dates, previous)
     chain_history = build_chain_history(
         recent_histories, dates, official_snapshot, previous.get("chainHistory") or {}, bera_daily,
     )
-    official_supply_history, official_tvl_history = combine_chain_history(chain_history, dates)
-    current_timestamp = _snapshot_timestamp(official_snapshot.get("last_updated"))
-    refresh_start = official_supply_history[0]["date"]
-    refresh_points = len(official_supply_history)
+    if set(chain_history) != {chain.lower() for chain in ACTIVE_ASSETS_CHAINS}:
+        raise ValueError("Missing a required network in the liquidity history")
+    proofs = verify_chain_days(chain_history, recent_histories, dates, previous)
+    # A corrected day may already be outside the rolling metrics window.
+    # Rebuild both curves from the common daily archive as well as today's refresh.
+    daily_sets = [{row[0] for row in rows if row[0] % 86400 == 0}
+                  for rows in chain_history.values()]
+    common = set.intersection(*daily_sets)
+    repaired = {int(d) for proof in proofs.values() for d in proof}
+    if not common.issuperset(set(dates) | repaired):
+        raise ValueError("Incomplete daily network coverage")
+    official_supply_history, official_tvl_history = combine_chain_history(chain_history, sorted(common))
+    refresh_start = dates[0]
+    refresh_points = len(dates)
     official_supply_history = preserve_official_history(
         official_supply_history, previous, "totalSupply", current_timestamp,
     )
@@ -703,6 +809,7 @@ def main():
         "currentTvl": _json_number(current_tvl),
         "chainHistory": chain_history,
         "berachainOnchainBlocks": bera_blocks,
+        "subgraphDayBlocks": proofs,
         "officialWindowStart": official_supply_history[0]["date"],
         "officialRefreshWindowStart": refresh_start,
         "officialRefreshPointCount": refresh_points,

@@ -98,6 +98,84 @@ class DolomiteTotalSupplyHistoryTest(unittest.TestCase):
                 result(["uint128", "uint128"], [0, 4996]), (False, b""),
             ], 17)
 
+    def test_incomplete_archived_chains_are_rebuilt_in_totals_and_not_refetched(self):
+        module = self.history_module()
+        day = 86400
+        chains = {"ethereum": [[day, 900, 350], [2*day, 0, 0], [3*day, 910, 355]],
+                  "arbitrum": [[day, 30, 9], [2*day, 4, 1], [3*day, 30, 9]],
+                  "berachain": [[day, 25, 2], [2*day, 24, 2], [3*day, 25, 2]]}
+        restored = {"Ethereum": (101, 906, 354), "Arbitrum": (202, 30, 9)}
+        with mock.patch.object(module, "fetch_subgraph_day",
+                               side_effect=lambda name, stamp: restored[name]) as read:
+            blocks = module.verify_chain_days(chains, [], [3*day], {})
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(blocks["ethereum"], {str(2*day): 101})
+            self.assertEqual(blocks["arbitrum"], {str(2*day): 202})
+            previous = {"chainHistory": chains, "subgraphDayBlocks": blocks}
+            self.assertEqual(module.verify_chain_days(chains, [], [3*day], previous), blocks)
+            self.assertEqual(read.call_count, 2)
+        supply, tvl = module.combine_chain_history(chains, [day, 2*day, 3*day])
+        self.assertEqual([r["totalLiquidityUSD"] for r in supply], [955, 960, 965])
+        self.assertEqual(tvl[1]["totalLiquidityUSD"], 595)
+
+    def test_real_drop_is_preserved_and_cached_even_in_refresh_window(self):
+        module = self.history_module()
+        day = 86400
+        chains = {"ethereum": [[day, 100, 50], [2*day, 9, 2], [2*day+42, 1, 0]]}
+        with mock.patch.object(module, "fetch_subgraph_day", return_value=(99, 9, 2)) as read:
+            blocks = module.verify_chain_days(chains, [], [day, 2*day], {})
+            read.assert_called_once_with("Ethereum", 2*day)
+            prev = {"chainHistory": chains, "subgraphDayBlocks": blocks}
+            second = {"ethereum": [[day, 100, 50], [2*day, 0, 0]]}
+            module.verify_chain_days(second, [], [day, 2*day], prev)
+            self.assertEqual(second["ethereum"][-1], [2*day, 9, 2])
+            self.assertEqual(read.call_count, 1)
+
+    def test_missing_market_day_is_not_zero_or_a_new_listing(self):
+        module = self.history_module()
+        day = 86400
+        markets = [{"chain": "Ethereum", "points": {day: 10, 3*day: 11}},
+                   {"chain": "Ethereum", "points": {3*day: 5}}]
+        chains = {"ethereum": [[day, 100, 10], [2*day, 89, 11], [3*day, 100, 10]]}
+        with mock.patch.object(module, "fetch_subgraph_day", return_value=(89, 98, 12)) as read:
+            module.verify_chain_days(chains, markets, [day, 2*day, 3*day], {})
+            read.assert_called_once_with("Ethereum", 2*day)
+        self.assertEqual(chains["ethereum"][1], [2*day, 98, 12])
+        self.assertEqual(module._parse_metric_rows([
+            {"timestamp": day, "supplyLiquidityUSD": None, "borrowLiquidityUSD": "0"},
+            {"timestamp": 2*day, "supplyLiquidityUSD": "50", "borrowLiquidityUSD": "invalid"},
+        ]), ({}, {}))
+
+    def test_block_snapshot_requires_all_markets_and_correct_block(self):
+        module = self.history_module()
+        token = {"marketId": "0", "supplyLiquidityUSD": "10", "borrowLiquidityUSD": "3"}
+        other = dict(token, marketId="1")
+        payload = {"_meta": {"block": {"number": 123}},
+                   "dolomiteMargins": [{"numberOfMarkets": 2}], "tokens": [token, other]}
+        self.assertEqual(module.subgraph_day_totals(payload, 123), (20, 6))
+        for tokens in ([token], [token, token], [token, dict(other, supplyLiquidityUSD=None)]):
+            with self.assertRaises(ValueError):
+                module.subgraph_day_totals(dict(payload, tokens=tokens), 123)
+        with self.assertRaises(ValueError):
+            module.subgraph_day_totals(payload, 122)
+
+    def test_unavailable_block_never_confirms_an_incomplete_chain(self):
+        module = self.history_module()
+        chains = {"ethereum": [[86400, 700, 150], [172800, 0, 0]]}
+        with mock.patch.object(module, "fetch_subgraph_day", side_effect=ValueError("Incomplete")):
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                module.verify_chain_days(chains, [], [86400, 172800], {})
+
+    def test_daily_cutoff_selects_last_block_with_repeated_timestamp(self):
+        module = self.history_module()
+        rpc = mock.Mock()
+        def header(method, args):
+            height = 100000 if args[0] == "latest" else int(args[0], 16)
+            return {"number": hex(height), "timestamp": hex(height // 4)}
+        rpc.call.side_effect = header
+        self.assertEqual(module._day_block(rpc, 10000), 40003)
+        self.assertLess(rpc.call.call_count, 30)
+
     def test_rolling_30_days_preserve_verified_official_archive(self):
         module, previous, fresh, now = self.rolling_fixture()
         rows = module.preserve_official_history(fresh, previous, 'totalSupply', now)
