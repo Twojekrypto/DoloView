@@ -131,3 +131,13 @@ jobs:
     permissions:
       actions: write
     uses: ./.github/workflows/request-recovery-publish.yml
+
+  retain-dolo-flows:
+    needs: collect
+    if: >-
+      ${{ !cancelled() && needs.collect.result != 'skipped' && github.ref == 'refs/heads/master'
+          && (!inputs.family || inputs.family == 'all' || inputs.family == 'dolo-flows') }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/retain-dolo-flows.yml

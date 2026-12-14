@@ -1,0 +1,66 @@
+name: Retain verified DOLO Flows checkpoints
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: retain-master-dolo-flows
+  cancel-in-progress: false
+
+jobs:
+  rotate:
+    if: github.repository == 'Twojekrypto/DoloView' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Identify the two latest successful scans
+        id: pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.retain_dolo_flows
+      - name: Check retention rules before deletion
+        if: steps.pair.outputs.older != ''
+        run: |
+          python3 -m pip install -r requirements.txt
+          python3 -m unittest tests.test_retain_dolo_flows
+      - name: Restore preceding successful scan
+        if: steps.pair.outputs.older != ''
+        id: older
+        uses: actions/cache/restore@v5
+        with:
+          path: dolo_flows_state.json
+          key: ${{ steps.pair.outputs.older }}
+          fail-on-cache-miss: true
+      - name: Isolate first restore
+        if: steps.pair.outputs.older != ''
+        run: mv dolo_flows_state.json "$RUNNER_TEMP/older-flows.json"
+      - name: Restore latest successful scan
+        if: steps.pair.outputs.older != ''
+        id: latest
+        uses: actions/cache/restore@v5
+        with:
+          path: dolo_flows_state.json
+          key: ${{ steps.pair.outputs.latest }}
+          fail-on-cache-miss: true
+      - name: Verify both chain histories and rotate obsolete checkpoints
+        if: steps.pair.outputs.older != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLDER_HIT: ${{ steps.older.outputs.cache-hit }}
+          OLDER_KEY: ${{ steps.older.outputs.cache-matched-key }}
+          OLDER_ID: ${{ steps.pair.outputs.older_id }}
+          LATEST_HIT: ${{ steps.latest.outputs.cache-hit }}
+          LATEST_KEY: ${{ steps.latest.outputs.cache-matched-key }}
+          LATEST_ID: ${{ steps.pair.outputs.latest_id }}
+        run: python3 -m scripts.retain_dolo_flows --apply
