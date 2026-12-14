@@ -35,6 +35,9 @@ FAMILIES = {
 CLOUDFLARE_LEGACY = 'https://doloview.pages.dev/legacy-assets/'
 GITHUB_LEGACY = 'https://twojekrypto.github.io/DoloView-legacy-feeds/'
 MAX_AGE_MINUTES = 240
+HOLDER_GROUPS = 'dolo_holder_groups.json'
+HOLDER_FIELDS = ('address', 'liquid', 'balance_eth', 'balance_bera', 'locked',
+                 'in_dolomite', 'in_dolomite_eth', 'in_dolomite_bera')
 FLOW_INPUT = 'vedolo_flows.json'
 CLAIM_INPUTS = ('data/odolo-claim-events.json', 'data/reward-claim-events.json',
                 'data/reward-claim-events/berachain.json')
@@ -78,12 +81,40 @@ def write_files(files, root):
         path.write_bytes(raw)
 
 
+def holder_groups(flow, source):
+    """Only the public balances used when expanding the two chart modes."""
+    if not flow.get('timestamp') or source['timestamp'] != flow['timestamp']:
+        raise ValueError('Holder group revision mismatch')
+    rows, indices, points = [], {}, {}
+    for point in flow['holder_bucket_history']:
+        key = point['key']
+        entry = source['holder_wallet_history'][key]
+        if entry['timestamp'] != point['timestamp']:
+            raise ValueError('Holder group date mismatch')
+        points[key] = {'timestamp': point['timestamp']}
+        for view in ('total_exposure', 'total_exposure_with_vedolo'):
+            ids = []
+            for wallet in entry[view]['holders']['whales']:
+                identity = tuple(wallet.get(field) for field in HOLDER_FIELDS)
+                if identity not in indices:
+                    indices[identity] = len(rows)
+                    rows.append({field: wallet[field] for field in HOLDER_FIELDS if field in wallet})
+                ids.append(indices[identity])
+            points[key][view] = {'holders': {'whales': ids}}
+    return json.dumps({'timestamp': flow['timestamp'], 'rows': rows, 'holder_wallet_history': points},
+                      allow_nan=False, separators=(',', ':')).encode()
+
+
 def unpack(family, raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         entries = archive.infolist()
         expected = FAMILIES[family]
+        # Older verified uploads still contain only the main feed.
+        if family == 'dolo-flows' and HOLDER_GROUPS in archive.namelist():
+            expected += (HOLDER_GROUPS,)
+        limits = {name: 25_000_000 if name == HOLDER_GROUPS else FRESHNESS[name]['maxBytes'] for name in expected}
         if (len(entries) != len(expected) or {entry.filename for entry in entries} != set(expected)
-                or any(not 0 < entry.file_size <= FRESHNESS[entry.filename]['maxBytes']
+                or any(not 0 < entry.file_size <= limits[entry.filename]
                        for entry in entries)):
             raise ValueError('Unexpected token feed bundle members or size')
         return {entry.filename: archive.read(entry) for entry in entries}
@@ -537,6 +568,9 @@ def build(family, bundle, vedolo_flow_input=None):
     with zipfile.ZipFile(bundle, 'x', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name in FAMILIES[family]:
             archive.write(ROOT / name, name)
+        if family == 'dolo-flows':
+            source = json.loads((ROOT / 'dolo_holder_wallet_history.json').read_bytes())
+            archive.writestr(HOLDER_GROUPS, holder_groups(current['dolo_flows.json'], source))
     print(f'Validated {family}: {bundle.stat().st_size:,} bytes')
 
 
@@ -552,6 +586,10 @@ def stage(family, bundle, output):
             files = candidate
         except (ValueError, TypeError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:
             print(f'::warning::Retaining prior {family} publication ({type(exc).__name__})')
+    if family == 'dolo-flows':
+        groups = files.pop(HOLDER_GROUPS, None) or previous_file(HOLDER_GROUPS)
+        if groups and json.loads(groups)['timestamp'] == json.loads(files['dolo_flows.json'])['timestamp']:
+            files[HOLDER_GROUPS] = groups
     write_files(files, output)
 
 
