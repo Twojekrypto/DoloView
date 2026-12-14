@@ -19,7 +19,7 @@ def sizes(folder):
         size = path.stat().st_size
         if not size:
             raise ValueError(f'Empty staged file: {name}')
-        if len(Path(name).parts) == 1 or name in (
+        if len(Path(name).parts) == 1 or name.startswith('data/supply-apr/') or name in (
             'data/earn-netflow/berachain.json', 'data/supply-activity/overview.json',
             'data/supply-health/latest.json', 'data/dolo-liquidity.json',
             'data/wlfi-markets/latest.json', 'data/reward-claim-events.json',

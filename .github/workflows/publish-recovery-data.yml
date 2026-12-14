@@ -7,6 +7,8 @@ on:
       - .github/workflows/publish-recovery-data.yml
       - scripts/build_recovery_pages_data.py
       - scripts/recovery_market_feeds.py
+      - scripts/recovery_supply_apr.py
+      - generate_supply_apr_history.py
       - scripts/recovery_pages_archive.py
       - scripts/check_pages_delivery.py
       - generate_wlfi_markets.py
@@ -79,6 +81,8 @@ jobs:
           python3 scripts/recovery_market_feeds.py _data "$RUNNER_TEMP/failed-feeds.json"
           python3 -m unittest tests.test_recovery_borrow_feeds tests.test_borrow_earnings
           python3 -m unittest discover -s tests -p 'test_borrow_risk_*.py'
+          python3 -m unittest tests.test_generate_supply_apr_history tests.test_recovery_supply_apr
+          python3 scripts/recovery_supply_apr.py _data "$RUNNER_TEMP/failed-feeds.json"
           python3 scripts/recovery_borrow_feeds.py _data "$RUNNER_TEMP/failed-feeds.json"
           echo "failed_feeds=$(cat "$RUNNER_TEMP/failed-feeds.json")" >> "$GITHUB_OUTPUT"
       - name: Include verified public Berachain deposits and withdrawals
