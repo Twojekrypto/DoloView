@@ -7,6 +7,8 @@ on:
       - .github/workflows/publish-recovery-data.yml
       - scripts/build_recovery_pages_data.py
       - scripts/recovery_market_feeds.py
+      - scripts/recovery_pages_archive.py
+      - scripts/check_pages_delivery.py
       - generate_wlfi_markets.py
       - config/wlfi_markets.json
       - scripts/recovery_cadence.py
@@ -39,7 +41,10 @@ jobs:
     timeout-minutes: 32
     outputs:
       failed_feeds: ${{ steps.markets.outputs.failed_feeds }}
-      bundle_id: ${{ steps.upload.outputs.artifact_id }}
+      previous_id: ${{ steps.restore.outputs.previous_id }}
+      previous_run: ${{ steps.restore.outputs.previous_run }}
+      sizes: ${{ steps.inventory.outputs.sizes }}
+      marker: ${{ steps.inventory.outputs.marker }}
     steps:
       - name: Check out data producers
         uses: actions/checkout@v6
@@ -55,6 +60,11 @@ jobs:
         run: python3 -m pip install -r requirements.txt
       - name: Verify TVL validators
         run: python3 -m unittest tests.test_fetch_dolomite_tvl tests.test_fetch_dolomite_total_supply_history
+      - name: Restore the last published upload independently of the Pages CDN
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/recovery_pages_archive.py
       - name: Refresh and stage validated snapshots
         run: python3 scripts/build_recovery_pages_data.py _data
       - name: Verify price, asset icon and WLFI producers
@@ -194,8 +204,14 @@ jobs:
           done
       - name: Identify this verified Pages publication
         run: python3 -c 'import json,os,pathlib; pathlib.Path("_data/publisher.json").write_text(json.dumps({"run":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"]}))'
+      - name: Reject empty staged files and record expected public sizes
+        id: inventory
+        run: |
+          python3 -m unittest tests.test_pages_delivery
+          sizes=$(python3 scripts/check_pages_delivery.py sizes)
+          echo "sizes=$sizes" >> "$GITHUB_OUTPUT"
+          echo "marker=$(cat _data/publisher.json)" >> "$GITHUB_OUTPUT"
       - name: Upload data for Pages
-        id: upload
         uses: actions/upload-pages-artifact@v5
         with:
           path: _data
@@ -206,15 +222,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.publish.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/check_pages_delivery.py
       - name: Publish snapshots
         id: publish
         uses: actions/deploy-pages@v5
+      - name: Verify the public files, including large JSON and ZIP responses
+        id: delivery
+        continue-on-error: true
+        env:
+          EXPECTED_SIZES: ${{ needs.build.outputs.sizes }}
+          MARKER: ${{ needs.build.outputs.marker }}
+        run: python3 scripts/check_pages_delivery.py verify
+      - name: Redeliver the same verified upload once if incomplete
+        if: steps.delivery.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+      - name: Confirm repaired public delivery
+        if: steps.delivery.outcome == 'failure'
+        env:
+          EXPECTED_SIZES: ${{ needs.build.outputs.sizes }}
+          MARKER: ${{ needs.build.outputs.marker }}
+        run: python3 scripts/check_pages_delivery.py verify
       - name: Report feeds that retained their previous data
         if: needs.build.outputs.failed_feeds != '[]'
         env:
@@ -225,28 +263,23 @@ jobs:
 
   release-staging-space:
     needs: [build, deploy]
-    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.build.outputs.previous_id != '' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - name: Release only this run's transport artifact after public readback
+      - name: Retain the current upload and release only the verified prior upload
         env:
           GH_TOKEN: ${{ github.token }}
-          BUNDLE_ID: ${{ needs.build.outputs.bundle_id }}
+          PREVIOUS_ID: ${{ needs.build.outputs.previous_id }}
+          PREVIOUS_RUN: ${{ needs.build.outputs.previous_run }}
         run: |
           set -euo pipefail
-          for delay in 1 2 4 8 16 32; do
-            if curl -fsS "https://twojekrypto.github.io/DoloView/publisher.json?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$delay" |
-               jq -e --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '.run == $run and .attempt == $attempt' >/dev/null; then
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" |
-                jq -e --arg id "$BUNDLE_ID" '.artifacts | any((.id|tostring) == $id and .name == "github-pages")' >/dev/null
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$BUNDLE_ID"
-              exit 0
-            fi
-            sleep "$delay"
-          done
-          echo "::warning::Readback could not confirm this run yet; Pages artifact kept for its one-day retention"
+          [[ "$PREVIOUS_RUN" != "$GITHUB_RUN_ID" ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS_RUN/artifacts" |
+            jq -e --arg id "$PREVIOUS_ID" '.artifacts | any((.id|tostring) == $id and .name == "github-pages" and .expired == false)' >/dev/null ||
+            exit 0
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$PREVIOUS_ID"
 
   catch-up:
     # Start overdue collectors independently of the Pages build.

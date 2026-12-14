@@ -2,6 +2,8 @@
 import datetime as dt
 import hashlib
 import json
+import os
+import tarfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,14 +21,27 @@ WLFI = 'data/wlfi-markets/latest.json'
 
 
 def previous_file(name, base=BASE):
+    archive = os.environ.get('PUBLISHED_TAR')
+    if base == BASE and archive:
+        # Never extract paths from a tar. Read only the explicitly requested file.
+        with tarfile.open(archive, 'r:') as tar:
+            try:
+                entry = tar.getmember('./' + name)
+            except KeyError:
+                return None
+            if not entry.isfile() or not entry.size:
+                raise RuntimeError(f'Invalid public snapshot: {name}')
+            return tar.extractfile(entry).read()
     for attempt in range(3):
         try:
-            response = requests.get(base + name, params={'recovery': int(time.time())},
+            response = requests.get(base + name, params={'recovery': time.time_ns()},
                                     timeout=25, allow_redirects=False)
-            if response.status_code == 404:
+            if response.status_code == 404 and attempt == 0:
                 return None
             if response.status_code != 200:
                 raise RuntimeError(f'Cannot restore previously published {name}: HTTP {response.status_code}')
+            if not response.content.strip():
+                raise RuntimeError(f'Cannot restore previously published {name}: empty HTTP 200 response')
             return response.content
         except (requests.RequestException, RuntimeError):
             if attempt == 2:
