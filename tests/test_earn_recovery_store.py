@@ -85,6 +85,53 @@ class StorageTests(unittest.TestCase):
             store.publish(self.checkout, self.state)
         self.assertNotIn('/state',self.data)
 
+    def test_migration_of_an_existing_dated_pair_keeps_all_days(self):
+        for day in ['2026-11-30', '2026-12-01', '2026-12-02']:
+            (self.checkout/'data/earn-snapshots'/f'{day}.json').write_text(day)
+        with patch.object(store, 'pack', side_effect=lambda *a, **k: pack(
+                *a, datasets=k['datasets'], workers=k['workers'])):
+            store.publish(self.checkout, self.state)
+        previous, _ = store.read_current()
+        self.assertIn('earn-snapshots/2026-12', previous['chunks'])
+        for name in ['transition', 'restored']:
+            dest = self.root / name
+            (dest/'data').mkdir(parents=True)
+            store.hydrate(dest, self.state)
+            self.assertEqual(store.snapshot_days(dest), store.snapshot_days(self.checkout))
+            store.publish(dest, self.state)
+        after, _ = store.read_current()
+        self.assertEqual(after['files'], previous['files'])
+        self.assertEqual(after['chunks']['earn-snapshots/current']['contentSha256'],
+                         previous['chunks']['earn-snapshots/2026-12']['contentSha256'])
+        self.assertEqual(after['chunks']['earn-snapshots/2026-11'], previous['chunks']['earn-snapshots/2026-11'])
+
+
+    def test_only_open_month_reuses_alternate_slots_across_month_end(self):
+        def add(day, value):
+            (self.checkout/'data/earn-snapshots'/f'{day}.json').write_text(value)
+            store.publish(self.checkout, self.state)
+            new = self.root / str(len(list(self.root.iterdir())))
+            (new/'data').mkdir(parents=True)
+            store.hydrate(new, self.state)
+            self.checkout = new
+            return store.read_current()[0]['chunks']
+
+        add('2026-11-30', '1')
+        old = add('2026-11-30', '2')
+        new = add('2026-12-01', '3')
+        last = add('2026-12-01', '4')
+        key = 'earn-snapshots/current'
+        self.assertNotEqual(old[key]['slot'], new[key]['slot'])
+        self.assertEqual(old[key]['slot'], last[key]['slot'])
+        self.assertEqual(new['earn-snapshots/2026-11'], last['earn-snapshots/2026-11'])
+        self.assertEqual(sum(p.startswith('/slots/') for p in self.data), 3)
+        closed = self.checkout/'data/earn-snapshots/2026-11-30.json'
+        self.assertEqual(closed.read_text(), '2')
+        closed.unlink()
+        with self.assertRaisesRegex(ValueError, 'snapshot'):
+            store.publish(self.checkout, self.state)
+
+
 class TransportRetryTests(unittest.TestCase):
     def test_committed_put_with_lost_response_is_verified(self):
         import hashlib, os

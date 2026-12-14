@@ -23,7 +23,7 @@ CHAINS = {'ethereum', 'arbitrum', 'berachain'}
 def groups_to_read(name):
     dataset, _, suffix = name.partition('/')
     return dataset in {SHARDS, 'earn-freshness'} or (
-        dataset == SNAPS and (suffix == 'index' or suffix >= FIRST[:7]))
+        dataset == SNAPS and (suffix in {'index', 'current'} or suffix >= FIRST[:7]))
 
 
 def eligible(path):
@@ -88,6 +88,41 @@ def check_web_response(today):
     print('Anonymous readback verified the daily snapshot, active-chain wallet shards and freshness report.')
 
 
+def write_bundle(name, group, previous, source_hash, body, entries):
+    slot = 1 - previous['slot'] if previous else 0
+    path = f'/web/slots/{slot}/{group}'
+    head = store.request('HEAD', path, optional=True)
+    store.conditional_put(path, body, head.headers['ETag'] if head is not None else None)
+    copy = store.request('GET', path)
+    if copy.content != body:
+        raise ValueError('Public projection readback failed for ' + name)
+    meta = {'slot': slot, 'etag': copy.headers['ETag'].strip('"'), 'source': source_hash}
+    return group, meta, {p:[group,*lengths] for p,lengths in entries.items()}, len(body)
+
+
+def daily_groups(root, paths, today, prior):
+    # A stable pair is reused for every live day. A finalized day gets its
+    # own immutable gzip unless the upstream source issues a correction.
+    results = []
+    for path in sorted(paths):
+        day = path.stem
+        if not eligible(path) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) or day > today:
+            raise ValueError('Unexpected public snapshot day')
+        name = SNAPS + '/' + ('live' if day == today else day)
+        group = hashlib.sha256(name.encode()).hexdigest()
+        previous = prior['groups'].get(group)
+        key = '/' + path.as_posix()
+        digest = hashlib.sha256((root / path).read_bytes()).hexdigest()
+        if previous and previous['source'] == digest and prior['files'].get(key, [None])[0] == group:
+            results.append((group, previous, {key: prior['files'][key]}, 0))
+            continue
+        if json.loads((root / path).read_bytes()).get('date') != day:
+            raise ValueError('Snapshot does not match the requested day')
+        body, entries = bundle([path], root)
+        results.append(write_bundle(name, group, previous, digest, body, entries))
+    return results
+
+
 def publish():
     source, source_etag = store.read_current()
     if not source_etag:
@@ -100,8 +135,13 @@ def publish():
         name, item = pair
         group = hashlib.sha256(name.encode()).hexdigest()
         previous = prior['groups'].get(group)
-        if previous and previous['source'] == item['contentSha256']:
-            return group, previous, {p: e for p, e in prior['files'].items() if e[0] == group}, 0
+        daily = name.startswith(SNAPS + '/') and name != SNAPS + '/index'
+        if daily and prior.get('closedMonths', {}).get(name) == item['contentSha256']:
+            prefix = '/data/' + name + '-'
+            return [(entry[0], prior['groups'][entry[0]], {path: entry}, 0)
+                    for path, entry in prior['files'].items() if path.startswith(prefix)]
+        if not daily and previous and previous['source'] == item['contentSha256']:
+            return [(group, previous, {p: e for p, e in prior['files'].items() if e[0] == group}, 0)]
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             raw = store.request('GET', store.locator(name, item)).content
@@ -113,28 +153,27 @@ def publish():
             paths = [p.relative_to(root) for p in (root/'data').rglob('*.json')]
             paths = [p for p in paths if eligible(p)]
             if not paths:
-                return group, None, {}, 0
+                return []
+            if daily:
+                return daily_groups(root, paths, today, prior)
             body, entries = bundle(paths, root)
             if name == SNAPS + '/index':
                 snap = json.loads((root/'data'/SNAPS/'manifest.json').read_bytes())
                 if not CHAINS.issubset(snap['chains'].get(today, [])):
                     raise ValueError('Missing current snapshot for an active chain')
-        slot = 1 - previous['slot'] if previous else 0
-        path = f'/web/slots/{slot}/{group}'
-        head = store.request('HEAD', path, optional=True)
-        store.conditional_put(path, body, head.headers['ETag'] if head is not None else None)
-        copy = store.request('GET', path)
-        if copy.content != body:
-            raise ValueError('Public projection readback failed for ' + name)
-        meta = {'slot': slot, 'etag': copy.headers['ETag'].strip('"'), 'source': item['contentSha256']}
-        return group, meta, {p:[group,*lengths] for p,lengths in entries.items()}, len(body)
+        return [write_bundle(name, group, previous, item['contentSha256'], body, entries)]
 
     result = {'source': source_etag, 'files': {}, 'groups': {}}
     candidates = [(name, item) for name, item in source['chunks'].items() if groups_to_read(name)]
+    result['closedMonths'] = {name: item['contentSha256'] for name, item in candidates
+                              if re.fullmatch(r'earn-snapshots/\d{4}-\d{2}', name)
+                              and name.split('/')[1] < today[:7]}
     total = 0
     with ThreadPoolExecutor(max_workers=5) as pool:
-        for group, meta, entries, size in pool.map(prepare, candidates):
-            if meta:
+        for batch in pool.map(prepare, candidates):
+            for group, meta, entries, size in batch:
+                if group in result['groups'] or result['files'].keys() & entries.keys():
+                    raise ValueError('Duplicate public group or day')
                 result['groups'][group] = meta
                 result['files'].update(entries)
                 total += size

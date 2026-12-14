@@ -116,11 +116,15 @@ def check_manifest(manifest):
     return manifest
 
 
-def pack(root, output, previous=None, *, datasets=DATASETS, workers=1):
+def pack(root, output, previous=None, *, datasets=DATASETS, workers=1, open_month=None):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     previous_chunks = check_manifest(previous)['chunks'] if previous is not None else {}
     groups = collect(root, datasets)
+    if open_month:
+        # Keep a rolling pair for the changing month. Closing a month creates
+        # only one dated pack, and the next month reuses the rolling pair.
+        groups['earn-snapshots/current'] = groups.pop('earn-snapshots/' + open_month)
     missing = {name.partition('/')[0] for name in previous_chunks} - {
         name.partition('/')[0] for name in groups
     }

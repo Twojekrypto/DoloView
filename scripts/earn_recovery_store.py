@@ -11,7 +11,7 @@ import time
 
 import requests
 
-from scripts.recovery_data_packs import check_manifest, pack, restore
+from scripts.recovery_data_packs import DATE_FILE, check_manifest, pack, restore
 
 URL = 'https://doloview-earn-storage.twojekrypto.workers.dev'
 SEED_HASH = '2f9c043bc20001f9342794a5336f32af7bf6c7f33f02f3a81a9d6f40bcc51d60'
@@ -80,6 +80,11 @@ def read_current():
     return check_manifest(manifest), None
 
 
+def snapshot_days(root):
+    folder = root / 'data' / 'earn-snapshots'
+    return sorted(p.name for p in folder.iterdir() if DATE_FILE.fullmatch(p.name) and p.is_file())
+
+
 def hydrate(root, state):
     manifest, etag = read_current()
     with tempfile.TemporaryDirectory() as work:
@@ -107,7 +112,7 @@ def hydrate(root, state):
                 # The verified remote version takes precedence over seeded checkout data.
                 target.rename(staging / ('checkout-' + folder.name))
             shutil.move(str(folder), str(target))
-    state.write_bytes(encode({'manifest': manifest, 'etag': etag}))
+    state.write_bytes(encode({'manifest': manifest, 'etag': etag, 'days': snapshot_days(root)}))
     print(f"Restored {manifest['files']:,} files from verified storage.")
 
 
@@ -125,8 +130,16 @@ def publish(root, state):
         raise ValueError('A newer generation has already published')
     with tempfile.TemporaryDirectory() as work:
         output = Path(work) / 'packed'
-        manifest = pack(root, output, previous, datasets=DATASETS, workers=2)
-        if set(k for k in previous['chunks']) - set(manifest['chunks']):
+        days = snapshot_days(root)
+        if not set(snapshot.get('days', ())).issubset(days):
+            raise ValueError('Refusing to remove a previously published snapshot')
+        month = days[-1][:7] if days else None
+        manifest = pack(root, output, previous, datasets=DATASETS, workers=2, open_month=month)
+        missing = previous['chunks'].keys() - manifest['chunks'].keys()
+        if month and 'earn-snapshots/current' not in previous['chunks'] and snapshot.get('days'):
+            # First transition from dated slots, after checking every restored day.
+            missing.discard('earn-snapshots/' + month)
+        if missing:
             raise ValueError('Refusing to remove a previously published data group')
         if {k.split('/')[0] for k in manifest['chunks']} != DATASETS:
             raise ValueError('Missing required Earn dataset')

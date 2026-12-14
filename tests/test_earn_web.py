@@ -50,3 +50,48 @@ class PublicEarnTests(unittest.TestCase):
         records['earn-verified-ledger-shards/arbitrum/28.json']['snapshotDate'] = '2026-11-24'
         with self.assertRaisesRegex(ValueError, 'disagrees'):
             validate_generation(day, records.__getitem__)
+
+    def test_day_rollover_keeps_final_day_once_and_reuses_live_pair(self):
+        from unittest.mock import patch
+        from scripts import publish_earn_web as web
+        from tests.test_earn_recovery_store import Response
+        blobs = {}
+        def request(method, key, **options):
+            return Response(blobs[key]) if key in blobs else None
+        def put(key, value, tag):
+            self.assertEqual(tag, Response(blobs[key]).headers['ETag'] if key in blobs else None)
+            blobs[key] = value
+
+        with tempfile.TemporaryDirectory() as work, patch.object(web.store,'request',request), \
+                patch.object(web.store,'conditional_put',put):
+            root=Path(work)
+            first=Path('data/earn-snapshots/2026-11-30.json')
+            second=Path('data/earn-snapshots/2026-12-01.json')
+            first_path=root/first
+            first_path.parent.mkdir(parents=True)
+            prior={'groups':{}, 'files':{}}
+            def run(today, paths):
+                result={'groups':{}, 'files':{}}
+                for group,meta,files,size in web.daily_groups(root, paths, today, prior):
+                    result['groups'][group]=meta
+                    result['files'].update(files)
+                    for path,(identifier,offset,length) in files.items():
+                        value=blobs[f"/web/slots/{meta['slot']}/{identifier}"]
+                        self.assertEqual(gzip.decompress(value[offset:offset+length]),(root/path[1:]).read_bytes())
+                prior.update(result)
+                return sum(meta['slot'] for meta in result['groups'].values())
+            first_path.write_text('{"date":"2026-11-30","value":1}')
+            self.assertEqual(run('2026-11-30',[first]),0)
+            first_path.write_text('{"date":"2026-11-30","value":2}')
+            self.assertEqual(run('2026-11-30',[first]),1)
+            (root/second).write_text('{"date":"2026-12-01","value":1}')
+            self.assertEqual(run('2026-12-01',[first,second]),0)
+            (root/second).write_text('{"date":"2026-12-01","value":2}')
+            self.assertEqual(run('2026-12-01',[first,second]),1)
+            self.assertEqual(len(blobs),3)
+            saved=blobs.copy()
+            run('2026-12-01',[first,second])
+            self.assertEqual(blobs,saved)
+            first_path.write_text('{"date":"2026-11-30","value":3}')
+            run('2026-12-01',[first,second])
+            self.assertEqual(len(blobs),4)
