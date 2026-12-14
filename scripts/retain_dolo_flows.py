@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 REPO = 'Twojekrypto/DoloView'
 REF = 'refs/heads/master'
@@ -91,14 +92,26 @@ def prune(keep, remove):
     expected = {r['id']: r['key'] for r in keep + remove}
     if len(protected) != 2 or len(expected) != 2 + len(remove):
         raise RuntimeError('Invalid retention plan')
-    # Recheck immutable IDs before each deletion. Stop if a new save or eviction races us.
+    original = expected.copy()
+
+    def confirm_inventory():
+        # A GET may briefly include an ID whose DELETE just succeeded. Only retry
+        # reads in that case. Any new entry or missing expected ID stops rotation.
+        for delay in (0, 1, 3, 6):
+            if delay:
+                time.sleep(delay)
+            current = {r['id']: r['key'] for r in scoped(inventory())}
+            if current == expected:
+                return
+            if not expected.items() <= current.items() <= original.items():
+                raise RuntimeError('Checkpoint inventory changed; leaving remaining copies intact')
+        raise RuntimeError('GitHub still lists a removed checkpoint; stopping rotation')
+
+    confirm_inventory()
     for row in reversed(remove):
-        if {r['id']: r['key'] for r in scoped(inventory())} != expected:
-            raise RuntimeError('Checkpoint inventory changed; leaving remaining copies intact')
         delete(row['id'])
         del expected[row['id']]
-    if {r['id'] for r in scoped(inventory())} != protected:
-        raise RuntimeError('Unexpected inventory after rotation')
+        confirm_inventory()
     print(f"Kept two verified checkpoints. Removed {len(remove)} copies, "
           f"{sum(r['size_in_bytes'] for r in remove):,} bytes.")
 

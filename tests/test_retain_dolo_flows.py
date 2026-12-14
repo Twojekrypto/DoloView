@@ -93,3 +93,21 @@ class RetentionTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'restore did not match'):
                     retention.main()
                 prune.assert_not_called()
+
+    def test_delayed_delete_visibility_rechecks_but_never_deletes_twice(self):
+        keep = [item(3), item(2)]
+        before = [*keep, item(1)]
+        with patch.object(retention, 'inventory', side_effect=[before, before, keep]), \
+                patch('time.sleep') as wait, patch.object(retention, 'delete') as delete:
+            retention.prune(keep, [item(1)])
+            wait.assert_called_once()
+            delete.assert_called_once_with(1)
+
+    def test_never_retry_when_protected_checkpoint_disappears(self):
+        keep = [item(3), item(2)]
+        with patch.object(retention, 'inventory', return_value=[item(3), item(1)]), \
+                patch('time.sleep') as wait, patch.object(retention, 'delete') as delete:
+            with self.assertRaises(RuntimeError):
+                retention.prune(keep, [item(1)])
+            wait.assert_not_called()
+            delete.assert_not_called()
