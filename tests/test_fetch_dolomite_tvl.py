@@ -6,6 +6,18 @@ import fetch_dolomite_tvl
 
 
 class FetchDolomiteTvlTest(unittest.TestCase):
+    def test_block_freshness_is_bounded_by_four_hours(self):
+        now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+        for seconds, stale in [(14400, []), (14401, ["Ethereum"])]:
+            payload = {"Ethereum": {"tokens": [], "_meta": {"block": {
+                "number": 123, "timestamp": int(now.timestamp()) - seconds}}}}
+            for snapshot in (
+                fetch_dolomite_tvl.build_snapshot_from_token_liquidity(payload, {}, now=now),
+                fetch_dolomite_tvl.build_snapshot_from_official_liquidity(payload, {"Ethereum": []}, {}, now=now),
+            ):
+                self.assertEqual(snapshot["freshnessMaxAgeSeconds"], 14400)
+                self.assertEqual(snapshot["staleChains"], stale)
+
     def test_token_api_retries_transient_server_errors(self):
         transient_failure = Mock()
         transient_failure.status_code = 500

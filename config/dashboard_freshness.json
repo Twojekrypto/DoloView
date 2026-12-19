@@ -262,9 +262,9 @@
         "chainMeta.Berachain.blockTimestamp",
         "chainMeta.Arbitrum.blockTimestamp"
       ],
-      "sourceMaxAgeMinutes": 480,
-      "maxAgeMinutes": 480,
-      "earlyDueMinutes": 360,
+      "sourceMaxAgeMinutes": 240,
+      "maxAgeMinutes": 240,
+      "earlyDueMinutes": 180,
       "workflow": "update-tvl-data.yml",
       "inputs": {},
       "maxBytes": 2000000

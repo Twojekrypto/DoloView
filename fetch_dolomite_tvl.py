@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_FILE = os.path.join(DATA_DIR, "dolomite_tvl.json")
-STALE_CHAIN_SECONDS = 6 * 60 * 60
+STALE_CHAIN_SECONDS = 4 * 60 * 60
 TOKEN_API_RETRY_DELAYS = (2, 4, 8)
 SUBGRAPH_RETRY_DELAYS = (2, 4, 8)
 RETRYABLE_TOKEN_API_STATUS_CODES = {403, 408, 429, 500, 502, 503, 504}

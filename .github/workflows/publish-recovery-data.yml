@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/publish-recovery-data.yml
       - scripts/build_recovery_pages_data.py
+      - fetch_dolomite_tvl.py
       - scripts/recovery_market_feeds.py
       - scripts/recovery_supply_apr.py
       - generate_supply_apr_history.py
@@ -61,7 +62,7 @@ jobs:
       - name: Install producer dependencies
         run: python3 -m pip install -r requirements.txt
       - name: Verify TVL validators
-        run: python3 -m unittest tests.test_fetch_dolomite_tvl tests.test_fetch_dolomite_total_supply_history
+        run: python3 -m unittest tests.test_fetch_dolomite_tvl tests.test_fetch_dolomite_total_supply_history tests.test_refresh_pages_snapshots
       - name: Restore the last published upload independently of the Pages CDN
         id: restore
         env:
@@ -89,7 +90,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh run list --workflow publish-earn-r2.yml --branch master --status success --limit 12 --json databaseId)
+          # Only the verified Berachain artifact is consumed. Other chains can fail independently.
+          runs=$(gh run list --workflow publish-earn-r2.yml --branch master --status completed --limit 12 --json databaseId,conclusion --jq '[.[] | select(.conclusion=="success" or .conclusion=="failure")]')
           artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=verified-public-berachain-netflow&per_page=20" | jq -r --argjson runs "$runs" '[.artifacts[] | select(.expired == false) | .workflow_run.id | select(. as $id | any($runs[]; .databaseId == $id))][0] // empty')
           if [ -n "$artifact" ]; then
             gh run download "$artifact" --name verified-public-berachain-netflow --dir "$RUNNER_TEMP/netflow" || echo "::warning::Reading previously published Berachain netflows"

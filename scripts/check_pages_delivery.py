@@ -37,7 +37,7 @@ def sizes(folder):
 def check(expected, marker):
     def request(name, method):
         url = f'{BASE}{name}?check={time.time_ns()}'
-        return urlopen(Request(url, method=method, headers={'Accept-Encoding': 'identity'}), timeout=10)
+        return urlopen(Request(url, method=method, headers={'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache'}), timeout=10)
 
     def matches(name):
         try:
@@ -46,21 +46,33 @@ def check(expected, marker):
         except (OSError, ValueError):
             return False
 
-    missing = list(expected)
-    for delay in (1, 3, 7, 15, 30):
-        time.sleep(delay)
+    def current():
         try:
             with request('publisher.json', 'GET') as response:
-                if json.load(response) != marker:
-                    continue
-        except (OSError, ValueError):
+                observed = json.load(response)
+            if observed == marker:
+                return True
+            print('Waiting for current Pages marker:', marker.get('run'), flush=True)
+        except (OSError, ValueError) as error:
+            print('Pages marker unavailable:', type(error).__name__, flush=True)
+        return False
+
+    missing = list(expected)
+    # Deployment success can precede CDN propagation by more than a minute.
+    for delay in (1, 3, 7, 15, 30, 30, 30):
+        time.sleep(delay)
+        if not current():
+            missing = list(expected)
             continue
         with ThreadPoolExecutor(max_workers=6) as pool:
             missing = [name for name, ok in zip(missing, pool.map(matches, missing)) if not ok]
-        if not missing:
+        if missing:
+            print('Waiting for complete delivery:', ', '.join(missing), flush=True)
+        elif current():
             print(f'Confirmed public delivery of {len(expected)} data files.')
             return True
-        print('Waiting for complete delivery:', ', '.join(missing))
+        else:
+            missing = list(expected)
     return False
 
 

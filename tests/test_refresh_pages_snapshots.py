@@ -56,10 +56,10 @@ class PagesSnapshotTests(unittest.TestCase):
             for name in files: self.assertEqual((root / name).read_bytes(), b'old-' + name.encode())
 
     def test_publication_refreshes_before_packaging_and_runs_its_tests(self):
-        workflow = (ROOT / '.github/workflows/pages.yml').read_text()
-        self.assertLess(workflow.index('python3 scripts/refresh_pages_snapshots.py'),
-                        workflow.index('rsync -a'))
-        self.assertIn("test_refresh_pages_snapshots.py", workflow)
+        workflow = (ROOT / '.github/workflows/publish-recovery-data.yml').read_text()
+        self.assertLess(workflow.index('python3 scripts/build_recovery_pages_data.py _data'),
+                        workflow.index('uses: actions/upload-pages-artifact'))
+        self.assertIn("tests.test_refresh_pages_snapshots", workflow)
 
     def test_fresh_wrapper_cannot_publish_old_fallback_rates(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -33,3 +33,19 @@ class PagesDeliveryTests(unittest.TestCase):
             for size in (0, 7, 8):
                 self.assertEqual(delivery.check({'sample.json':8}, {'run':'1'}), size == 8)
             self.assertFalse(delivery.check({'sample.json':8}, {'run':'2'}))
+
+    @patch.object(delivery.time, 'sleep')
+    def test_delayed_marker_must_be_current_both_before_and_after_the_file_checks(self, sleep):
+        def probe(req, **kwargs):
+            if req.method == 'GET':
+                return io.BytesIO(next(markers))
+            response = io.BytesIO()
+            response.status = 200
+            response.headers = {'Content-Length': '8'}
+            return response
+        old, expected = b'{"run":"0"}', b'{"run":"1"}'
+        with patch.object(delivery, 'urlopen', side_effect=probe):
+            markers = iter([old] * 5 + [expected] * 10)
+            self.assertTrue(delivery.check({'sample.json': 8}, {'run':'1'}))
+            markers = iter([expected] + [old] * 20)
+            self.assertFalse(delivery.check({'sample.json': 8}, {'run':'1'}))
