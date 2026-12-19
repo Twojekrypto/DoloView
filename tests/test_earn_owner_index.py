@@ -108,6 +108,24 @@ class OwnerIndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'discard'):
             index.reconcile_existing(previous, {'accounts':{}}, self.doc)
 
+    def test_ethereum_import_preserves_real_repeats_and_rejects_lost_distinct_deltas(self):
+        path = self.root/'previous.json'
+        wallet = self.wallets[NEW_OWNER]
+        old = json.loads(json.dumps(wallet))
+        events = next(iter(next(iter(old['accounts'].values()))['markets'].values()))['events']
+        events.append({**events[0],'logIndex':999})
+        write(path, old)
+        index.reconcile_existing(path, wallet, self.doc)
+        events[1]['deltaWei'] = '999'
+        write(path, old)
+        with self.assertRaisesRegex(ValueError,'discard'):
+            index.reconcile_existing(path, wallet, self.doc)
+        events[1] = {**events[0], 'logIndex':999}
+        events[0]['logIndex'] = 998
+        write(path, old)
+        with self.assertRaisesRegex(ValueError,'discard'):
+            index.reconcile_existing(path, wallet, self.doc)
+
     def test_wrong_digest_aborts_before_extraction(self):
         with patch('scripts.earn_recovery_store.request') as req:
             req.return_value.content=b'unexpected'

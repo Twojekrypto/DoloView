@@ -88,16 +88,33 @@ def load_index(history, chain, known, seed=None):
 
 
 def event_counts(history):
-    return Counter((account, market, event['blockNumber'], event['transactionHash'], event['logIndex'],
-                    event['deltaWei'], event['newPar'])
+    return Counter((account, market, event['blockNumber'], event['transactionHash'], event['event'],
+                    event['deltaWei'], event['newPar'], event['logIndex'])
                    for account, sub in history['accounts'].items()
                    for market, state in sub['markets'].items() for event in state['events'])
+
+
+def preserves_events(current, replacement, chain):
+    old, fresh = event_counts(current), event_counts(replacement)
+    if not old - fresh:
+        return True
+    if chain != 'ethereum':
+        return False
+    # Some early exports have different log numbers. Compare the
+    # economics inside the transaction, preserving multiplicity. A duplicate
+    # pair can shrink only if the independent replay contains one of the two
+    # original log identities and exactly one corresponding event.
+    before = Counter(key[:-1] for key in old.elements())
+    after = Counter(key[:-1] for key in fresh.elements())
+    matched = {key[:-1] for key in old.keys() & fresh.keys()}
+    return all(before[key] == 2 and after[key] == 1 and key in matched
+               for key in before - after)
 
 
 def reconcile_existing(path, replacement, doc):
     current = json.loads(path.read_bytes())
     if replacement is not None:
-        if event_counts(current) - event_counts(replacement):
+        if not preserves_events(current, replacement, doc['chain']):
             raise ValueError('Historical correction would discard an existing event')
         return
     if current['address'] not in doc['netflows'] and not current['accounts']:
