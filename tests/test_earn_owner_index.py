@@ -12,7 +12,10 @@ from build_earn_subaccount_history import _empty_history
 from scan_earn_netflow import CHAINS
 from scripts import earn_owner_index as index
 from scripts import refresh_earn_other_chains as refresh
-from tests.test_refresh_earn_other_chains import CHAIN, START, TARGET, BASELINE, OWNER, NEW_OWNER, DATE, log, rpc, write
+from tests.test_refresh_earn_other_chains import CHAIN, TARGET, BASELINE, OWNER, NEW_OWNER, DATE, log, rpc, write
+
+
+START = index.HISTORY_START[CHAIN]
 
 
 class OwnerIndexTests(unittest.TestCase):
@@ -98,6 +101,12 @@ class OwnerIndexTests(unittest.TestCase):
                 self.assertFalse((self.history/CHAIN/(NEW_OWNER+'.json')).exists())
                 self.assertEqual(json.loads(self.current.read_bytes()),{'lastBlock':BASELINE})
                 self.doc=valid
+
+    def test_repair_cannot_drop_prior_events(self):
+        previous = self.root/'previous.json'
+        write(previous, self.wallets[NEW_OWNER])
+        with self.assertRaisesRegex(ValueError,'discard'):
+            index.reconcile_existing(previous, {'accounts':{}}, self.doc)
 
     def test_wrong_digest_aborts_before_extraction(self):
         with patch('scripts.earn_recovery_store.request') as req:

@@ -12,7 +12,7 @@ import tempfile
 from apply_earn_subaccount_history_delta import apply_delta_histories
 from scan_earn_netflow import ALL_EVENTS, CHAINS, decode_log_entries
 from scan_earn_subaccount_history_events import scan_chain_to_event_shards
-from scripts.earn_owner_index import advance_index, index_path, load_index
+from scripts.earn_owner_index import advance_index, index_path, load_index, reconcile_existing
 from scripts.earn_berachain_rpc import RangeLimited, call
 from scripts.refresh_earn_berachain import log_signature
 
@@ -136,6 +136,7 @@ def refresh(root, chain, *, max_blocks=None, seed=None):
     if max(blocks.values()) > target:
         raise ValueError(f'{chain}: snapshot precedes a private wallet checkpoint')
 
+    importing = seed is not None and not index_path(history, chain).exists()
     index, new_wallets = load_index(history, chain, blocks, seed)
     first = min(blocks.values()) + 1
     if index and index['lastBlock'] > target:
@@ -176,6 +177,9 @@ def refresh(root, chain, *, max_blocks=None, seed=None):
                     if result['updatedAddressCount'] != len(batch) or result['targetBlock'] != cutoff:
                         raise ValueError(f'{chain}: wallet replay was incomplete')
                     appended += result['eventCount']
+                if importing:
+                    for owner in selected:
+                        reconcile_existing(staged / chain / (owner + '.json'), new_wallets.get(owner), index)
                 for owner, wallet in new_wallets.items():
                     (staged / chain / (owner + '.json')).write_text(json.dumps(wallet, separators=(',', ':')))
                 if read_blocks(staged / chain, chain) != dict.fromkeys([*selected, *new_wallets], cutoff):
@@ -186,7 +190,7 @@ def refresh(root, chain, *, max_blocks=None, seed=None):
                 manifest = json.loads((staged / 'manifest.json').read_bytes())
                 manifest['chains'][chain].update(lastBlock=max(blocks.values()), fromBlock=previous['fromBlock'],
                     addressCount=len(blocks), selectionAddressCount=max(len(blocks), int(previous['selectionAddressCount'])),
-                    lastBatchAddressCount=len(selected) + len(new_wallets))
+                    lastBatchAddressCount=len(set(selected) | new_wallets.keys()))
                 if index:
                     manifest['chains'][chain]['lastNetflowBlock'] = cutoff
                 verified_manifest = staged / 'verified-manifest.json'
@@ -201,7 +205,7 @@ def refresh(root, chain, *, max_blocks=None, seed=None):
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(payload)
                     (root / 'data/earn-netflow' / path.name).write_bytes(payload)
-                    print(f'{chain}: added {len(new_wallets):,} reconciled histories; {len(blocks):,} indexed.')
+                    print(f'{chain}: reconciled {len(new_wallets):,} histories; {len(blocks):,} indexed.')
                 verified_manifest.replace(manifest_path)
                 pending.unlink()
 

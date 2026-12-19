@@ -1,4 +1,5 @@
 """Extend a complete, dual-RPC owner index together with its private Earn histories."""
+from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -10,6 +11,8 @@ from build_earn_subaccount_history import _empty_history, _append_event, _finali
 from scan_earn_netflow import CHAINS, add_flow, decode_log_entries, flow_category
 
 ADDRESS = re.compile('0x[a-f0-9]{40}')
+# First blocks with deployed DolomiteMargin code, including early Arbitrum trades.
+HISTORY_START = {'arbitrum': 28_220_369, 'ethereum': 22_753_940}
 
 
 def index_path(history, chain):
@@ -67,15 +70,13 @@ def load_index(history, chain, known, seed=None):
             for line in stream:
                 wallet = json.loads(line)
                 owner = wallet['address']
-                if owner in known:
-                    continue
                 if owner in wallets:
                     raise ValueError('Repeated wallet in private bootstrap')
                 check_wallet(wallet, doc)
                 wallets[owner] = wallet
     else:
         return None, {}
-    if (doc['chain'] != chain or doc['fromBlock'] != CHAINS[chain]['start_block']
+    if (doc['chain'] != chain or doc['fromBlock'] != HISTORY_START[chain]
             or not isinstance(doc['lastBlock'], int) or doc['lastBlock'] < doc['fromBlock']
             or not re.fullmatch('0x[a-f0-9]{64}',doc['lastBlockHash'])
             or doc['scanComplete'] is not True or doc['scanStatus'] != 'complete'
@@ -84,6 +85,26 @@ def load_index(history, chain, known, seed=None):
             or doc['netflows'].keys() - known.keys() - wallets.keys()):
         raise ValueError(f'{chain}: incomplete initial owner coverage')
     return doc, wallets
+
+
+def event_counts(history):
+    return Counter((account, market, event['blockNumber'], event['transactionHash'], event['logIndex'],
+                    event['deltaWei'], event['newPar'])
+                   for account, sub in history['accounts'].items()
+                   for market, state in sub['markets'].items() for event in state['events'])
+
+
+def reconcile_existing(path, replacement, doc):
+    current = json.loads(path.read_bytes())
+    if replacement is not None:
+        if event_counts(current) - event_counts(replacement):
+            raise ValueError('Historical correction would discard an existing event')
+        return
+    if current['address'] not in doc['netflows'] and not current['accounts']:
+        return
+    current['scanRange']['fromBlock'] = doc['fromBlock']
+    check_wallet(current, doc)
+    path.write_text(json.dumps(current, separators=(',', ':')))
 
 
 def advance_index(doc, wallets, known, logs, cutoff, anchor, day):

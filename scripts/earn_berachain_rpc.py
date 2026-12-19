@@ -25,6 +25,10 @@ def endpoint():
     return value
 
 
+class SnapshotReadError(RuntimeError):
+    pass
+
+
 class RangeLimited(Exception):
     pass
 
@@ -52,10 +56,33 @@ def call(url, method, params):
                     raise RangeLimited()
                 if response.ok and isinstance(body, dict) and 'result' in body:
                     return body['result']
-                if error.get('code') != 429:
+                if error.get('code') == -32603 and 'failed to initialize a transaction' in message:
+                    # The affected RPC can keep routing a persistent connection to the same failed backend.
+                    connections.http.close()
+                    if attempt >= (1 if method == 'eth_getLogs' else 4):
+                        raise SnapshotReadError(f'RPC internal error persisted for {method}')
+                elif error.get('code') != 429:
                     raise RuntimeError(f"RPC rejected {method} (HTTP {response.status_code}, RPC {error.get('code')})")
         time.sleep(2**attempt)
     raise RuntimeError(f'RPC rate limit persisted for {method}')
+
+
+def alternate_logs(first, last):
+    # The independent public fallback caps eth_getLogs at 100 blocks. Its
+    # responses must still match the full primary archive, including log data.
+    url = 'https://berachain.drpc.org'
+    rows = []
+    for lo in range(first, last+1, 100):
+        hi = min(last,lo+99)
+        query = {'fromBlock':hex(lo), 'toBlock':hex(hi), 'address':CHAINS['berachain']['margin'],
+                 'topics':[list(ALL_EVENTS)]}
+        events = call(url, 'eth_getLogs', [query])
+        if not isinstance(events,list) or any(row['address'].lower() != query['address'].lower()
+                or row.get('removed') is not False or not lo <= int(row['blockNumber'],16) <= hi for row in events):
+            raise ValueError('Invalid alternate Berachain logs')
+        rows.extend(events)
+        time.sleep(0.12)
+    return rows
 
 
 def verify(url, *, compact=False):

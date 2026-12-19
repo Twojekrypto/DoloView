@@ -9,7 +9,7 @@ import requests
 from build_earn_subaccount_history import (_append_event, _empty_history, _finalize_history,
                                            _sort_logs, _write_histories)
 from scan_earn_netflow import ALL_EVENTS, SECOND_OWNER_EVENTS, CHAINS, _addr_topic, _dedupe_logs, decode_log_entries
-from scripts.earn_berachain_rpc import RangeLimited, call
+from scripts.earn_berachain_rpc import RangeLimited, SnapshotReadError, alternate_logs, call
 from scripts.refresh_earn_berachain import log_signature
 
 CHAIN = 'berachain'
@@ -47,7 +47,16 @@ def corroborate(addresses, confirmed_from, target):
     def read(first):
         last = min(first + span - 1, target)
         rows = owner_logs(INDEX, owners, first, last)
-        second = owner_logs(OFFICIAL, owners, first, last)
+        try:
+            second = owner_logs(OFFICIAL, owners, first, last)
+        except SnapshotReadError:
+            query = {'fromBlock':hex(first), 'toBlock':hex(last), 'address':MARGIN, 'topics':[ALL_EVENTS]}
+            primary = call(INDEX, 'eth_getLogs', [query])
+            alternate = alternate_logs(first, last)
+            if log_signature(primary) != log_signature(alternate):
+                raise ValueError('Alternate Berachain logs disagree with the complete primary interval')
+            second = [row for row in alternate if row['topics'][1].lower() in owners or
+                      (row['topics'][0].lower() in SECOND_OWNER_EVENTS and row['topics'][2].lower() in owners)]
         time.sleep(0.25)
         return rows, second
     indexed, independent = [], []

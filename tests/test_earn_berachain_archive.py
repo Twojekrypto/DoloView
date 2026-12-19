@@ -7,6 +7,32 @@ from scripts.refresh_earn_berachain import ArchiveReader
 
 
 class BerachainArchiveTest(unittest.TestCase):
+    def test_retries_temporary_transaction_error_but_never_turns_it_into_empty_logs(self):
+        with patch.object(rpc.connections, 'http', create=True) as http, patch.object(rpc.time, 'sleep'):
+            response = http.post.return_value
+            response.status_code = 200
+            temporary = {'error': {'code': -32603, 'message': 'failed to initialize a transaction: unexpected internal error (-30779)'}}
+            response.json.side_effect = [temporary, {'result': [{'blockNumber': '0x1'}]}]
+            self.assertEqual(rpc.call('https://example.test', 'eth_getLogs', []), [{'blockNumber': '0x1'}])
+            response.json.side_effect = [temporary] * 5
+            with self.assertRaisesRegex(RuntimeError, 'internal error'):
+                rpc.call('https://example.test', 'eth_getLogs', [])
+            self.assertEqual(http.post.call_count, 4)
+            self.assertEqual(http.close.call_count, 3)
+
+    def test_alternate_uses_disjoint_100_block_reads_and_rejects_removed_events(self):
+        requests = []
+        def read(url, method, params):
+            query = params[0]
+            requests.append((int(query['fromBlock'],16), int(query['toBlock'],16)))
+            return []
+        with patch.object(rpc,'call',side_effect=read), patch.object(rpc.time,'sleep'):
+            self.assertEqual(rpc.alternate_logs(101,301),[])
+        self.assertEqual(requests,[(101,200),(201,300),(301,301)])
+        invalid = dict(blockNumber=hex(101),address=rpc.CHAINS['berachain']['margin'],removed=True)
+        with patch.object(rpc,'call',return_value=[invalid]), self.assertRaisesRegex(ValueError,'Invalid'):
+            rpc.alternate_logs(101,101)
+
     def test_incomplete_archive_is_rejected_even_with_a_valid_chain_id(self):
         def read(url, method, params):
             if method == 'eth_chainId':

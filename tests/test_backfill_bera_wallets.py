@@ -39,6 +39,22 @@ class BeraWalletBackfillTest(unittest.TestCase):
             intervals = sorted((lo,hi) for rpc,lo,hi in requests if provider==rpc)
             self.assertEqual(intervals, [(first, first+8999),(first+9000, first+17999),(first+18000,end)])
 
+    def test_fallback_must_reconcile_the_whole_interval_and_the_wallet(self):
+        owner = '0x'+'1'*40
+        row = dict(address=bf.MARGIN,blockNumber=hex(bf.START),blockHash='0xa',transactionIndex='0x0',
+                   transactionHash='0xb',logIndex='0x1',topics=[LOG_DEPOSIT,bf._addr_topic(owner)],data='0x')
+        def read(source,*args):
+            if source == bf.OFFICIAL:
+                raise bf.SnapshotReadError()
+            return [row]
+        with patch.object(bf,'owner_logs',side_effect=read), patch.object(bf.time,'sleep'), \
+                patch.object(bf,'call',return_value=[row]), patch.object(bf,'alternate_logs') as other:
+            other.return_value=[]
+            with self.assertRaisesRegex(ValueError,'disagree'):
+                bf.corroborate([owner],bf.START,bf.START+1)
+            other.return_value=[row]
+            self.assertEqual(bf.corroborate([owner],bf.START,bf.START+1),[row])
+
     def test_disagreeing_full_indexes_never_certify_the_history(self):
         row={'address':bf.MARGIN,'blockNumber':hex(bf.START),'blockHash':'0xa','transactionIndex':'0x0',
              'transactionHash':'0xb','logIndex':'0x0','topics':[LOG_DEPOSIT],'data':'0x'}

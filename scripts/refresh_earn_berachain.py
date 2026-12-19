@@ -8,7 +8,7 @@ import time
 from apply_earn_subaccount_history_delta import apply_delta_histories
 from scan_earn_netflow import ALL_EVENTS, CHAINS
 from scan_earn_subaccount_history_events import scan_chain_to_event_shards
-from scripts.earn_berachain_rpc import call, endpoint, verify
+from scripts.earn_berachain_rpc import SnapshotReadError, alternate_logs, call, endpoint, verify
 
 
 class ArchiveReader:
@@ -22,7 +22,12 @@ class ArchiveReader:
         margin = CHAINS['berachain']['margin'].lower()
         query = {'fromBlock': hex(first), 'toBlock': hex(last), 'address': margin,
                  'topics': [list(ALL_EVENTS)]}
-        logs = call(url, 'eth_getLogs', [query])
+        try:
+            logs = call(url, 'eth_getLogs', [query])
+        except SnapshotReadError:
+            if url != 'https://rpc.berachain.com/':
+                raise
+            logs = alternate_logs(first, last)
         if not isinstance(logs, list) or any(row['address'].lower() != margin or row.get('removed')
                 or not first <= int(row['blockNumber'], 16) <= last for row in logs):
             raise ValueError(f'Invalid historical logs for blocks {first}-{last}')
