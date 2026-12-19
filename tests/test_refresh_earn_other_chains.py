@@ -12,6 +12,7 @@ import build_earn_subaccount_history
 from scan_earn_netflow import CHAINS, LOG_DEPOSIT
 from scripts import refresh_earn_other_chains as refresh
 from scripts.earn_berachain_rpc import RangeLimited
+from scripts import earn_berachain_rpc as archive
 
 
 CHAIN = 'ethereum'
@@ -111,6 +112,31 @@ class EarnOtherChainsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'disagree'):
             self.run_replay(read=disagree)
         self.assertEqual((self.manifest.read_bytes(), self.owner_history.read_bytes()), before)
+
+    def test_rpc_range_limit_in_error_data_is_splittable_but_other_invalid_params_are_not(self):
+        with patch.object(archive.connections, 'http', create=True) as http:
+            response = http.post.return_value
+            response.status_code = 200
+            for reason, expected in [('Block range too large: maximum 1500 blocks', RangeLimited),
+                                     ('invalid address', RuntimeError)]:
+                response.json.return_value = {'error': {'code': -32602, 'message': 'invalid params',
+                                                         'data': reason}}
+                with self.assertRaises(expected):
+                    archive.call('https://example.test', 'eth_getLogs', [{}])
+
+    def test_ethereum_requests_stay_below_anonymous_archive_limit(self):
+        requests = defaultdict(list)
+        def record(url, method, params):
+            if method == 'eth_getLogs':
+                lo, hi = (int(params[0][field], 16) for field in ('fromBlock', 'toBlock'))
+                self.assertLessEqual(hi - lo + 1, 1500)
+                requests[url].extend(range(lo, hi + 1))
+            return rpc(url, method, params)
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(refresh, 'call', side_effect=record):
+            refresh.QuorumReader(CHAIN, pool).logs(BASELINE + 1, BASELINE + 5000)
+        self.assertEqual(len(requests), 2)
+        for blocks in requests.values():
+            self.assertEqual(blocks, list(range(BASELINE + 1, BASELINE + 5001)))
 
     def test_provider_span_limits_split_into_contiguous_verified_ranges(self):
         requested = defaultdict(list)

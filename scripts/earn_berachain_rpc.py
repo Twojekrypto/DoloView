@@ -46,7 +46,8 @@ def call(url, method, params):
                 except ValueError:
                     raise RuntimeError(f'RPC returned HTTP {response.status_code} without JSON') from None
                 error = body.get('error') or {}
-                message = str(error.get('message', '')).lower()
+                # Some providers use a generic 'invalid params' message and put the limit in data.
+                message = f"{error.get('message', '')} {error.get('data', '')}".lower()
                 if method == 'eth_getLogs' and any(x in message for x in ('block range','range limit','too many results','response size')):
                     raise RangeLimited()
                 if response.ok and isinstance(body, dict) and 'result' in body:

@@ -16,7 +16,7 @@ from scripts.refresh_earn_berachain import log_signature
 
 
 SOURCES = {
-    'ethereum': (1, ('https://mainnet.gateway.tenderly.co', 'https://rpc.mevblocker.io'), 5_000, 50_000),
+    'ethereum': (1, ('https://mainnet.gateway.tenderly.co', 'https://rpc.mevblocker.io'), 1_250, 50_000),
     'arbitrum': (42161, ('https://arb1.arbitrum.io/rpc', 'https://arbitrum.gateway.tenderly.co'), 10_000, 1_200_000),
 }
 ADDRESS = re.compile(r'0x[0-9a-f]{40}')

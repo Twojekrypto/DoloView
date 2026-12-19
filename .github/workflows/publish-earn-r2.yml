@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     outputs:
+      history_check: ${{ steps.history-check.outcome }}
       replay_outcome: ${{ steps.bera-history.outcome }}
 
     steps:
@@ -105,6 +106,7 @@ jobs:
         run: python3 -m scripts.recovery_bera_flow restore
 
       - name: Verify and replay existing Ethereum histories
+        id: eth-history
         if: ${{ !inputs.rebuild_published_ledgers && (github.event_name == 'schedule' || inputs.refresh_berachain_history) }}
         continue-on-error: true
         timeout-minutes: 22
@@ -115,6 +117,7 @@ jobs:
           python3 -m scripts.refresh_earn_other_chains --chain ethereum
 
       - name: Verify and replay existing Arbitrum histories
+        id: arb-history
         if: ${{ !inputs.rebuild_published_ledgers && (github.event_name == 'schedule' || inputs.refresh_berachain_history) }}
         continue-on-error: true
         timeout-minutes: 30
@@ -176,6 +179,17 @@ jobs:
           python3 update_earn_freshness_status.py --output data/earn-freshness/status.json
           python3 build_earn_quality_status.py --output data/earn-quality/status.json
 
+      - name: Check the history sources used by Earn
+        id: history-check
+        if: ${{ !inputs.rebuild_published_ledgers && (github.event_name == 'schedule' || inputs.refresh_berachain_history) }}
+        continue-on-error: true
+        env:
+          ETH_RESULT: ${{ steps.eth-history.outcome }}
+          ARB_RESULT: ${{ steps.arb-history.outcome }}
+        run: |
+          python3 -m unittest tests.test_earn_history_health
+          python3 -m scripts.earn_history_health
+
       - name: Publish changed packs and verify readback
         env:
           EARN_STORAGE_KEY: ${{ secrets.EARN_STORAGE_KEY }}
@@ -195,6 +209,16 @@ jobs:
     uses: ./.github/workflows/earn-public-files.yml
     secrets:
       EARN_STORAGE_KEY: ${{ secrets.EARN_STORAGE_KEY }}
+
+  # Preserve valid balances and other networks, but never report a failed replay as green.
+  report-history-failure:
+    needs: update-snapshots
+    if: needs.update-snapshots.outputs.history_check == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Earn history refresh failed or exceeded four hours. Review Check the history sources used by Earn."
+          exit 1
 
   preserve-snapshot-refresh:
     needs: update-snapshots
