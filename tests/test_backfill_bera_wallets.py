@@ -21,8 +21,11 @@ class BeraWalletBackfillTest(unittest.TestCase):
         flow = {'lastBlock':8000001,'netflows':{address:{'0':{'t':'10'}}}}
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
-            bf.backfill(root,snapshot,'2026-11-26',flow,(8000000,set()),{'lastBlock':7000000,'netflows':{}},
-                        apply_logs,read=lambda *args:[])
+            with patch('builtins.print') as report:
+                bf.backfill(root,snapshot,'2026-11-26',flow,(8000000,set()),{'lastBlock':7000000,'netflows':{}},
+                            apply_logs,read=lambda *args:[])
+            report.assert_called_once()
+            self.assertIn('No reconciled historical baseline', report.call_args.args[0])
             self.assertFalse((root/'data/earn-subaccount-history/berachain'/(address+'.json')).exists())
 
     def test_proven_absence_uses_only_the_unscanned_tail_on_both_archives(self):
