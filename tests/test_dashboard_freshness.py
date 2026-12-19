@@ -122,7 +122,7 @@ class DashboardFreshnessTests(unittest.TestCase):
     def test_merkl_workflow_has_headroom_for_the_observed_full_cohort(self):
         import math
         import re
-        workflow = (ROOT / '.github/workflows/update-earn-merkl-rewards.yml').read_text()
+        workflow = (ROOT / '.github/workflows/publish-earn-merkl.yml').read_text()
         limit = int(re.search(r'timeout-minutes:\s*(\d+)', workflow).group(1))
         # 1,674 sequential lookups, checkout, audit and push, with 2x headroom.
         required = math.ceil(2 * (1674 * 0.6 + 480 + 120 + 120) / 60)

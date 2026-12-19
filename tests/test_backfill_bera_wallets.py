@@ -25,6 +25,20 @@ class BeraWalletBackfillTest(unittest.TestCase):
                         apply_logs,read=lambda *args:[])
             self.assertFalse((root/'data/earn-subaccount-history/berachain'/(address+'.json')).exists())
 
+    def test_proven_absence_uses_only_the_unscanned_tail_on_both_archives(self):
+        requests = []
+        first, end = bf.START+23000000, bf.START+23019001
+        def read(source, owners, start, stop):
+            self.assertLessEqual(stop-start+1, 9000)
+            self.assertGreaterEqual(start, first)
+            requests.append((source, start, stop))
+            return []
+        with patch.object(bf,'owner_logs',side_effect=read), patch.object(bf.time,'sleep'):
+            self.assertEqual(bf.corroborate(['0x'+'1'*40],first,end),[])
+        for provider in [bf.INDEX,bf.OFFICIAL]:
+            intervals = sorted((lo,hi) for rpc,lo,hi in requests if provider==rpc)
+            self.assertEqual(intervals, [(first, first+8999),(first+9000, first+17999),(first+18000,end)])
+
     def test_disagreeing_full_indexes_never_certify_the_history(self):
         row={'address':bf.MARGIN,'blockNumber':hex(bf.START),'blockHash':'0xa','transactionIndex':'0x0',
              'transactionHash':'0xb','logIndex':'0x0','topics':[LOG_DEPOSIT],'data':'0x'}

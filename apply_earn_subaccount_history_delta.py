@@ -168,6 +168,7 @@ def apply_delta_histories(
     progress_key: Optional[str],
     start_index: Optional[int],
     end_index: Optional[int],
+    verified_netflow_block: Optional[int] = None,
 ) -> dict:
     delta_from_block, delta_target_block = _delta_bounds(events_dir, chain)
     selected_addresses = [str(address).lower() for address in addresses]
@@ -176,7 +177,7 @@ def apply_delta_histories(
 
     touched_addresses = set(_collect_touched_addresses(events_dir, chain))
     source_snapshot_date = _get_latest_snapshot_date(chain)
-    source_netflow_last_block = _get_netflow_last_block(chain)
+    source_netflow_last_block = verified_netflow_block or _get_netflow_last_block(chain)
 
     updated_histories: Dict[str, dict] = {}
     missing_existing: List[str] = []

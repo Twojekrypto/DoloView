@@ -112,6 +112,8 @@ def hydrate(root, state):
                 # The verified remote version takes precedence over seeded checkout data.
                 target.rename(staging / ('checkout-' + folder.name))
             shutil.move(str(folder), str(target))
+    from scripts.earn_owner_index import restore_indexes
+    restore_indexes(root)
     state.write_bytes(encode({'manifest': manifest, 'etag': etag, 'days': snapshot_days(root)}))
     print(f"Restored {manifest['files']:,} files from verified storage.")
 

@@ -1,6 +1,5 @@
 """Reconstruct missing Berachain histories from independently checked owner logs."""
 from concurrent.futures import ThreadPoolExecutor
-from itertools import chain
 import hashlib
 import json
 import time
@@ -40,21 +39,22 @@ def owner_logs(provider, owners, start, end):
 
 def corroborate(addresses, confirmed_from, target):
     owners = [_addr_topic(a) for a in addresses]
-    indexed = list(chain.from_iterable(
-        owner_logs(INDEX, owners, first, min(first + 999999, target))
-        for first in range(START, target + 1, 1000000)
-    ))
-    # The cumulative public scanner retains the owner even after their last
-    # withdrawal. Any indexed event predating a proof of absence requires a
-    # second, complete scan from the protocol's first block.
-    if any(int(row['blockNumber'], 16) < confirmed_from for row in indexed):
-        confirmed_from = START
+    # verified_start only skips blocks covered by a complete cumulative owner
+    # index proving absence. Compare every later block on both independent nodes.
+    if not START <= confirmed_from <= target:
+        raise ValueError('Invalid verified Berachain coverage boundary')
+    span = 9000
     def read(first):
-        rows = owner_logs(OFFICIAL, owners, first, min(first + 9999, target))
+        last = min(first + span - 1, target)
+        rows = owner_logs(INDEX, owners, first, last)
+        second = owner_logs(OFFICIAL, owners, first, last)
         time.sleep(0.25)
-        return rows
+        return rows, second
+    indexed, independent = [], []
     with ThreadPoolExecutor(max_workers=4) as pool:
-        independent = list(chain.from_iterable(pool.map(read, range(confirmed_from, target + 1, 10000))))
+        for a,b in pool.map(read, range(confirmed_from, target + 1, span)):
+            indexed.extend(a)
+            independent.extend(b)
     if log_signature(independent) != log_signature(indexed):
         raise ValueError('Independent sources disagree on the wallet history')
     return _sort_logs(independent)

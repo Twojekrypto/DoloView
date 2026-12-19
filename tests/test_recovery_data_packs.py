@@ -47,6 +47,19 @@ class RecoveryDataPackTests(unittest.TestCase):
         self.assertEqual(changed, ['earn-snapshots/2026-11'])
         self.assertEqual(len(list((update / 'objects').glob('*.tar.*'))), 1)
 
+    def test_active_wallet_chunk_keeps_dense_xz_after_an_update(self):
+        manifest = pack(self.source, self.root/'baseline')
+        key = 'earn-subaccount-history/berachain/a'
+        manifest['chunks'][key]['codec'] = 'xz'
+        name = 'data/earn-subaccount-history/berachain/0xa11.json'
+        (self.source/name).write_bytes(b'{"events":[1]}')
+        packed = self.root/'update'
+        updated = pack(self.source, packed, manifest)
+        self.assertEqual(updated['chunks'][key]['codec'], 'xz')
+        dest = self.root/'restored'
+        restore(packed, dest, datasets=['earn-subaccount-history'])
+        self.assertEqual((dest/name).read_bytes(), b'{"events":[1]}')
+
     def test_restore_can_load_one_dataset(self):
         packed = self.root / 'all'
         pack(self.source, packed)

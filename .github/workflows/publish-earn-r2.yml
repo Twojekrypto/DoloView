@@ -9,6 +9,14 @@ on:
         description: Replay existing wallet histories through the fresh snapshot
         type: boolean
         default: true
+      ethereum_history_seed:
+        description: Optional SHA-256 of verified Ethereum history in private storage
+        type: string
+        default: ''
+      arbitrum_history_seed:
+        description: Optional SHA-256 of verified Arbitrum history in private storage
+        type: string
+        default: ''
       rebuild_published_ledgers:
         description: Rebuild public Earn ledgers from the existing verified inputs
         type: boolean
@@ -50,6 +58,14 @@ jobs:
           node --test tests/earn-storage-worker.test.mjs
           python3 -m unittest tests.test_earn_recovery_store tests.test_recovery_data_packs tests.test_restore_recovery_seed
           python3 -m scripts.earn_recovery_store hydrate "$RUNNER_TEMP/earn-state.json"
+
+      - name: Restore independently verified historical owner checkpoints
+        if: inputs.ethereum_history_seed || inputs.arbitrum_history_seed
+        env:
+          ETHEREUM_HISTORY_SEED: ${{ inputs.ethereum_history_seed }}
+          ARBITRUM_HISTORY_SEED: ${{ inputs.arbitrum_history_seed }}
+          EARN_STORAGE_KEY: ${{ secrets.EARN_STORAGE_KEY }}
+        run: python3 -m scripts.earn_owner_index
 
       - name: Generate fresh earn snapshots
         if: ${{ !inputs.rebuild_published_ledgers }}
@@ -113,7 +129,7 @@ jobs:
         env:
           PYTHONUNBUFFERED: '1'
         run: |
-          python3 -m unittest tests.test_refresh_earn_other_chains
+          python3 -m unittest tests.test_refresh_earn_other_chains tests.test_earn_owner_index
           python3 -m scripts.refresh_earn_other_chains --chain ethereum
 
       - name: Verify and replay existing Arbitrum histories
@@ -124,6 +140,12 @@ jobs:
         env:
           PYTHONUNBUFFERED: '1'
         run: python3 -m scripts.refresh_earn_other_chains --chain arbitrum
+
+      - name: Reject an interrupted history commit
+        run: |
+          for chain in ethereum arbitrum; do
+            test ! -f "data/earn-subaccount-history/$chain.pending" || exit 1
+          done
 
       - name: Refresh historical EARN prices
         if: ${{ !inputs.rebuild_published_ledgers }}

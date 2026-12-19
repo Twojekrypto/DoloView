@@ -68,7 +68,7 @@ def collect(root, datasets=DATASETS):
     return groups
 
 
-def archive_entries(entries, staging):
+def archive_entries(entries, staging, *, reuse_xz=False):
     raw = staging / 'current.tar'
     with tarfile.open(raw, mode='w', format=tarfile.PAX_FORMAT) as tar:
         for path, name, size in entries:
@@ -83,6 +83,10 @@ def archive_entries(entries, staging):
         ('dense.zst', ['zstd', '-q', '--ultra', '-22', '--long=26', '--single-thread', '-c']),
         ('dense.xz', ['xz', '-9e', '--threads=1', '-c']),
     ]
+    # For rolling wallet chunks where dense XZ already won, avoid running two
+    # additional encoders on every replay. New chunks still compare all codecs.
+    if reuse_xz:
+        commands = [commands[-1]]
     with tempfile.TemporaryDirectory(dir=staging) as directory:
         candidates = []
         for filename, command in commands:
@@ -143,7 +147,10 @@ def pack(root, output, previous=None, *, datasets=DATASETS, workers=1, open_mont
             if cached and cached['contentSha256'] == content_hash and cached['files'] == len(entries):
                 return name, {**cached, 'codec': cached.get('codec', 'zst')}
             with tempfile.TemporaryDirectory(dir=staging) as work:
-                archive = archive_entries(entries, Path(work))
+                reuse_xz = bool(cached and cached.get('codec') == 'xz' and name.startswith((
+                    'earn-subaccount-history/', 'earn-verified-ledger/', 'earn-verified-ledger-shards/',
+                    'earn-resolved-interest-ledger/')))
+                archive = archive_entries(entries, Path(work), reuse_xz=reuse_xz)
                 stored_hash = file_digest(archive)
                 record = {'files': len(entries), 'contentSha256': content_hash,
                           'sha256': stored_hash, 'bytes': archive.stat().st_size,

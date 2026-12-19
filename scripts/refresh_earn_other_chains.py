@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -11,6 +12,7 @@ import tempfile
 from apply_earn_subaccount_history_delta import apply_delta_histories
 from scan_earn_netflow import ALL_EVENTS, CHAINS, decode_log_entries
 from scan_earn_subaccount_history_events import scan_chain_to_event_shards
+from scripts.earn_owner_index import advance_index, index_path, load_index
 from scripts.earn_berachain_rpc import RangeLimited, call
 from scripts.refresh_earn_berachain import log_signature
 
@@ -27,6 +29,7 @@ class QuorumReader:
     def __init__(self, chain, pool):
         self.chain = chain
         self.pool = pool
+        self.observed = []
         chain_id, self.sources, self.chunk_size, _ = SOURCES[chain]
         self.margin = CHAINS[chain]['margin'].lower()
         heads = []
@@ -92,6 +95,7 @@ class QuorumReader:
         events = []
         for start in range(first, last + 1, self.chunk_size):
             events.extend(self._verified_range(start, min(start + self.chunk_size - 1, last)))
+        self.observed.extend(events)
         return events
 
 
@@ -109,7 +113,7 @@ def read_blocks(directory, chain):
     return blocks
 
 
-def refresh(root, chain, *, max_blocks=None):
+def refresh(root, chain, *, max_blocks=None, seed=None):
     if max_blocks is None:
         max_blocks = SOURCES[chain][3]
     if max_blocks < 1:
@@ -132,9 +136,16 @@ def refresh(root, chain, *, max_blocks=None):
     if max(blocks.values()) > target:
         raise ValueError(f'{chain}: snapshot precedes a private wallet checkpoint')
 
+    index, new_wallets = load_index(history, chain, blocks, seed)
     first = min(blocks.values()) + 1
+    if index and index['lastBlock'] > target:
+        raise ValueError(f'{chain}: bootstrap is newer than the snapshot')
+    if index:
+        first = min(first, index['lastBlock'] + 1)
     cutoff = min(target, first + max_blocks - 1)
     selected = sorted(address for address, block in blocks.items() if block < cutoff)
+    if index and not selected and (new_wallets or index['lastBlock'] != cutoff):
+        raise ValueError(f'{chain}: owner index requires a newer snapshot')
     appended = 0
     with ThreadPoolExecutor(max_workers=2) as pool:
         reader = QuorumReader(chain, pool)
@@ -142,6 +153,8 @@ def refresh(root, chain, *, max_blocks=None):
         if metadata.get('blockHash') and metadata['blockHash'].lower() != anchor[0]:
             raise ValueError(f'{chain}: archives disagree with the snapshot block hash')
         cutoff_anchor = anchor if cutoff == target else reader.anchor(cutoff)
+        if index and reader.anchor(index['lastBlock'])[0] != index['lastBlockHash']:
+            raise ValueError('Owner index block hash changed')
         if selected:
             with tempfile.TemporaryDirectory(dir=history.parent) as work:
                 events = Path(work) / 'events'
@@ -152,28 +165,45 @@ def refresh(root, chain, *, max_blocks=None):
                     raise ValueError(f'{chain}: verified archive scan did not complete')
                 staged = Path(work) / 'updated'
                 staged.mkdir()
+                if index:
+                    advance_index(index, new_wallets, blocks, reader.observed, cutoff, cutoff_anchor, day)
                 (staged / 'manifest.json').write_bytes(manifest_path.read_bytes())
                 for offset in range(0, len(selected), 512):
                     batch = selected[offset:offset + 512]
                     result = apply_delta_histories(chain, events_dir=events, history_dir=history,
-                            output_dir=staged, addresses=batch, progress_key=None, start_index=None, end_index=None)
+                            output_dir=staged, addresses=batch, progress_key=None, start_index=None, end_index=None,
+                            verified_netflow_block=cutoff if index else None)
                     if result['updatedAddressCount'] != len(batch) or result['targetBlock'] != cutoff:
                         raise ValueError(f'{chain}: wallet replay was incomplete')
                     appended += result['eventCount']
-                if read_blocks(staged / chain, chain) != dict.fromkeys(selected, cutoff):
+                for owner, wallet in new_wallets.items():
+                    (staged / chain / (owner + '.json')).write_text(json.dumps(wallet, separators=(',', ':')))
+                if read_blocks(staged / chain, chain) != dict.fromkeys([*selected, *new_wallets], cutoff):
                     raise ValueError(f'{chain}: staged histories do not match the verified block')
                 if reader.anchor(target) != anchor or (cutoff != target and reader.anchor(cutoff) != cutoff_anchor):
                     raise ValueError(f'{chain}: pinned block changed during replay')
-                blocks.update(dict.fromkeys(selected, cutoff))
+                blocks.update(dict.fromkeys([*selected, *new_wallets], cutoff))
                 manifest = json.loads((staged / 'manifest.json').read_bytes())
                 manifest['chains'][chain].update(lastBlock=max(blocks.values()), fromBlock=previous['fromBlock'],
                     addressCount=len(blocks), selectionAddressCount=max(len(blocks), int(previous['selectionAddressCount'])),
-                    lastBatchAddressCount=len(selected))
+                    lastBatchAddressCount=len(selected) + len(new_wallets))
+                if index:
+                    manifest['chains'][chain]['lastNetflowBlock'] = cutoff
                 verified_manifest = staged / 'verified-manifest.json'
                 verified_manifest.write_text(json.dumps(manifest, separators=(',', ':')))
+                pending = history / (chain + '.pending')
+                pending.touch(exist_ok=False)
                 for path in (staged / chain).glob('*.json'):
                     path.replace(history / chain / path.name)
+                if index:
+                    payload = json.dumps(index, separators=(',', ':')).encode()
+                    path = index_path(history, chain)
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(payload)
+                    (root / 'data/earn-netflow' / path.name).write_bytes(payload)
+                    print(f'{chain}: added {len(new_wallets):,} reconciled histories; {len(blocks):,} indexed.')
                 verified_manifest.replace(manifest_path)
+                pending.unlink()
 
     outstanding = sum(block < target for block in blocks.values())
     unbootstrapped = len({address.lower() for address in holdings} - set(blocks))
@@ -189,7 +219,8 @@ def main():
     parser.add_argument('--max-blocks', type=int, help='Maximum contiguous catch-up blocks per selected chain')
     args = parser.parse_args()
     for chain in args.chain or SOURCES:
-        refresh(Path.cwd(), chain, max_blocks=args.max_blocks)
+        seed = Path(os.environ['RUNNER_TEMP']) / (chain + '.xz') if 'RUNNER_TEMP' in os.environ else None
+        refresh(Path.cwd(), chain, max_blocks=args.max_blocks, seed=seed if seed and seed.exists() else None)
 
 
 if __name__ == '__main__':
