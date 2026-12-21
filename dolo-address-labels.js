@@ -1,5 +1,7 @@
 (function(){
   const DOLO_ADDRESS_LABELS = {
+    "0x6cc8dcbca746a6e4fdefb98e1d0df903b107fd21": {label:"Bitrue", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0x6cc8dcbca746a6e4fdefb98e1d0df903b107fd21", verifiedAt:"2026-12-21"},
+    "0x7d585bdc88a12275d6f3f388a0d2234ecd04854d": {label:"Binance", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0x7d585bdc88a12275d6f3f388a0d2234ecd04854d", verifiedAt:"2026-12-21"},
     "0x26172cffcbdf4e3296143872db4683165a3f43f5": {label:"Gate.io", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0x26172cffcbdf4e3296143872db4683165a3f43f5", verifiedAt:"2026-12-21"},
     "0xa0d03be4208dd7500bba3d3025a24d3c721277e0": {label:"Coinbase", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0xa0d03be4208dd7500bba3d3025a24d3c721277e0", verifiedAt:"2026-12-21"},
     "0x4e19698c366f7dcd1cfad4d7f621b4d275bb1a6c": {label:"Bybit", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0x4e19698c366f7dcd1cfad4d7f621b4d275bb1a6c", verifiedAt:"2026-12-21"},
