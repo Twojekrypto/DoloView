@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -158,6 +158,8 @@ def collect_candidates(
 ) -> list[dict[str, Any]]:
     holders = load_json(directory / "dolo_holders.json" if directory else HOLDERS_JSON).get("holders", [])
     flows = load_json(directory / "dolo_flows.json" if directory else FLOWS_JSON)
+    if directory and (not holders or not flows.get("periods")):
+        raise RuntimeError("Empty holder or flow snapshot")
     candidates: dict[str, dict[str, Any]] = {}
 
     for holder in holders:
@@ -809,18 +811,25 @@ def discovery_batch(pool, state, labels, limit):
     old = [row for row in ordered if row["address"] in checked]
     reserve = max(1, limit // 4)
     largest = sorted(new, key=lambda row: -row["currentBalance"])[:reserve]
-    priority = {row["address"] for row in largest}
-    rest = [row for row in new if row["address"] not in priority]
-    return (largest + old[:reserve] + rest + old[reserve:])[:limit]
+    # A previous negative can become a large exchange wallet before its next regular turn.
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    large_rechecks = [row for row in old if row["currentBalance"] >= 1_000_000
+                      and checked[row["address"]].get("lastAttemptAt", "") < cutoff]
+    retries = [row for row in old if checked[row["address"]].get("outcome") == "error"]
+    selected = {}
+    for row in largest + large_rechecks[:reserve] + retries[:1] + old[:reserve] + ordered:
+        selected[row["address"]] = row
+        if len(selected) == limit:
+            break
+    return list(selected.values())
 
 
-def discover_exchanges(directory: Path, state_path: Path, limit: int, delay: float):
+def discover_exchanges(directory: Path, state_path: Path, limit: int, delay: float,
+                       holder_min: float = 10000, flow_min: float = 10000):
     """Scheduled discovery reads the published snapshots, never the tracked archive."""
     labels = load_labels()
     state = load_debank_rotation_state(state_path if state_path.exists() else DEFAULT_ROTATION_STATE)
-    pool = collect_candidates(labels, 10000, 10000, 0, False, directory=directory)
-    if not pool:
-        raise RuntimeError("Empty holder and flow candidate pool")
+    pool = collect_candidates(labels, holder_min, flow_min, 0, False, directory=directory)
     batch = discovery_batch(pool, state, labels, limit)
     if not batch:
         print("No unlabelled candidates.")
@@ -872,7 +881,8 @@ def main() -> int:
     if args.discover_from:
         if not args.apply_confirmed or args.no_debank or args.no_api or not 1 <= args.debank_max_candidates <= 50:
             parser.error("Discovery requires --apply-confirmed, network checks and a batch of 1–50")
-        discover_exchanges(args.discover_from, Path(args.state_file), args.debank_max_candidates, args.delay)
+        discover_exchanges(args.discover_from, Path(args.state_file), args.debank_max_candidates, args.delay,
+                           args.holder_min, args.flow_min)
         return 0
 
     labels = load_labels()

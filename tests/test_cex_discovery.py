@@ -53,3 +53,31 @@ class DiscoveryTest(unittest.TestCase):
                 audit.discover_exchanges(Path(tmp), state, 20, 0)
             self.assertFalse(state.exists())
             apply.assert_not_called()
+
+    def test_large_previous_negative_and_transient_errors_do_not_wait_for_full_rotation(self):
+        rows = [candidate(i) for i in range(90)]
+        rows[-1]['currentBalance'] = 9000090
+        history = {r['address']: {'lastAttemptAt':'2026-10-10', 'outcome':'no_cex_badge'} for r in rows}
+        history[rows[-1]['address']]['lastAttemptAt'] = '2026-10-20'
+        history[rows[-2]['address']] = {'lastAttemptAt':'2026-10-20', 'outcome':'error'}
+        chosen = audit.discovery_batch(rows, {'debank':{'addresses':history}}, {}, 20)
+        self.assertIn(rows[-1], chosen)
+        self.assertIn(rows[-2], chosen)
+        self.assertIn(rows[0], chosen)
+        self.assertEqual(len({r['address'] for r in chosen}), 20)
+
+    def test_publication_is_idempotent_and_does_not_change_tracked_audit_state(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory/'dolo_holders.json').write_text('{"holders":[{"address":"'+BYBIT+'","balance":9000090}]}')
+            (directory/'dolo_flows.json').write_text('{"periods":{"7d":{}}}')
+            state = directory/'rotation.json'
+            labels = directory/'labels.js'
+            labels.write_text("  const DOLO_ADDRESS_LABELS = {\n  };")
+            badge = {'nametag':'Bybit','profileAddress':BYBIT}
+            with patch.object(audit,'LABELS_JS',labels), patch.object(audit,'fetch_debank_cex_metadata',return_value=(badge,None)):
+                audit.discover_exchanges(directory, state, 20, 0)
+                audit.discover_exchanges(directory, state, 20, 0)
+                self.assertEqual(audit.load_labels()[BYBIT]['type'],'cex')
+                self.assertEqual(labels.read_text().count('label:"Bybit"'), 1)
+                self.assertEqual(audit.load_debank_rotation_state(state)['debank']['addresses'][BYBIT]['outcome'],'confirmed_cex')
