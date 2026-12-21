@@ -1,5 +1,6 @@
 (function(){
   const DOLO_ADDRESS_LABELS = {
+    "0x26172cffcbdf4e3296143872db4683165a3f43f5": {label:"Gate.io", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0x26172cffcbdf4e3296143872db4683165a3f43f5", verifiedAt:"2026-12-21"},
     "0xa0d03be4208dd7500bba3d3025a24d3c721277e0": {label:"Coinbase", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0xa0d03be4208dd7500bba3d3025a24d3c721277e0", verifiedAt:"2026-12-21"},
     "0x4e19698c366f7dcd1cfad4d7f621b4d275bb1a6c": {label:"Bybit", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0x4e19698c366f7dcd1cfad4d7f621b4d275bb1a6c", verifiedAt:"2026-12-21"},
     "0xde58a963801e1ea49f54b45cd15fe6742bb9fa5a": {label:"Gate.io", type:"cex", source:"debank-public-label", confidence:"confirmed", sourceUrl:"https://debank.com/profile/0xde58a963801e1ea49f54b45cd15fe6742bb9fa5a", verifiedAt:"2026-11-17"},
