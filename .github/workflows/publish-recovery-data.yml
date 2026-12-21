@@ -5,6 +5,8 @@ on:
     branches: [master]
     paths:
       - .github/workflows/publish-recovery-data.yml
+      - dolo-address-labels.js
+      - export_dolo_cex_labels.py
       - scripts/build_recovery_pages_data.py
       - fetch_dolomite_tvl.py
       - scripts/recovery_market_feeds.py
@@ -200,6 +202,11 @@ jobs:
             gh run download "$prior" --name verified-borrow-pnl --dir "$RUNNER_TEMP/pnl" || echo "::warning::Reading previously published P&L"
           fi
           python3 scripts/recovery_borrow_pnl.py stage "$RUNNER_TEMP/pnl/verified-borrow-pnl.zip" --output _data
+      - name: Publish confirmed DOLO exchange identities
+        run: |
+          python3 -m unittest tests.test_export_dolo_cex_labels
+          python3 export_dolo_cex_labels.py --output _data/dolo-confirmed-cex.js
+          node --check _data/dolo-confirmed-cex.js
       - name: Require each verified report before replacing the public site
         run: |
           for report in defillama_data.json veborrow_simulation.json data/dolomite-revenue-onchain-audit.json dolomite_revenue.json veborrow_rebate_history.json data/operating-income/latest.json data/earn-merkl-rewards/manifest.json data/supply-health/latest.json rewards_programs.json borrow_position_pnl.json; do
