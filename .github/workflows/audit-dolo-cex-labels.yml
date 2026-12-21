@@ -1,0 +1,68 @@
+name: Verify public DOLO exchange identities
+
+on:
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-dolo-cex-labels
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Check identity and evidence rules
+        run: |
+          python3 -m pip install "$(grep '^requests==' requirements.txt)"
+          python3 -m unittest tests.test_audit_dolo_cex_labels tests.test_cex_discovery tests.test_export_dolo_cex_labels
+      - name: Restore lightweight profile rotation
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/cex-state.json
+          key: cex-rotation-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: cex-rotation-v1-
+      - name: Check public profiles against published holders and flows
+        run: |
+          set -euo pipefail
+          for name in dolo_holders.json dolo_flows.json; do
+            curl --fail --silent --show-error --retry 3 --max-time 100 \
+              "https://twojekrypto.github.io/DoloView/$name" -o "$RUNNER_TEMP/$name"
+          done
+          python3 audit_dolo_cex_labels.py --discover-from "$RUNNER_TEMP" --apply-confirmed \
+            --state-file "$RUNNER_TEMP/cex-state.json" --debank-max-candidates 20 --delay 1
+      - name: Publish new verified identities only and recompute CEX history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --quiet -- dolo-address-labels.js && exit 0
+          node --check dolo-address-labels.js
+          python3 export_dolo_cex_labels.py
+          node --check dolo-confirmed-cex.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- dolo-address-labels.js dolo-confirmed-cex.js
+          git commit -m "Update direct public exchange labels for DOLO"
+          git -c credential.helper='!gh auth git-credential' push origin HEAD:master
+          gh workflow run publish-token-feeds.yml --ref master -f family=dolo-flows
+      - name: Save rotation outside repository history
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/cex-state.json
+          key: cex-rotation-v1-${{ github.run_id }}-${{ github.run_attempt }}

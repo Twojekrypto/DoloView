@@ -93,10 +93,10 @@ def load_labels() -> dict[str, dict[str, Any]]:
     for match in re.finditer(r'"(0x[a-fA-F0-9]{40})"\s*:\s*\{([^}]+)\}', text):
         address = match.group(1).lower()
         body = match.group(2)
-        label_match = re.search(r'label\s*:\s*"([^"]+)"', body)
-        type_match = re.search(r'type\s*:\s*"([^"]+)"', body)
-        source_match = re.search(r'source\s*:\s*"([^"]+)"', body)
-        confidence_match = re.search(r'confidence\s*:\s*"([^"]+)"', body)
+        label_match = re.search(r'\blabel"?\s*:\s*"([^"]+)"', body)
+        type_match = re.search(r'\btype"?\s*:\s*"([^"]+)"', body)
+        source_match = re.search(r'\bsource"?\s*:\s*"([^"]+)"', body)
+        confidence_match = re.search(r'\bconfidence"?\s*:\s*"([^"]+)"', body)
         label_type = type_match.group(1) if type_match else ""
         info = {
             "label": label_match.group(1) if label_match else "",
@@ -154,9 +154,10 @@ def collect_candidates(
     flow_min: float,
     max_candidates: int,
     include_known_cex: bool,
+    *, directory: Path | None = None,
 ) -> list[dict[str, Any]]:
-    holders = load_json(HOLDERS_JSON).get("holders", [])
-    flows = load_json(FLOWS_JSON)
+    holders = load_json(directory / "dolo_holders.json" if directory else HOLDERS_JSON).get("holders", [])
+    flows = load_json(directory / "dolo_flows.json" if directory else FLOWS_JSON)
     candidates: dict[str, dict[str, Any]] = {}
 
     for holder in holders:
@@ -328,7 +329,7 @@ class _DeBankCexTagParser(HTMLParser):
         self.expected_address = expected_address.lower()
         self.header_depth = 0
         self.header_text: list[str] = []
-        self.profile_seen = False
+        self.profile_count = 0
 
     def handle_starttag(self, _tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {str(key).lower(): (value or "") for key, value in attrs}
@@ -338,7 +339,7 @@ class _DeBankCexTagParser(HTMLParser):
                 self.header_depth += 1
             elif any(cls.startswith("HeaderInfo_headerInfoWrap__") for cls in classes):
                 self.header_depth = 1
-                self.profile_seen = True
+                self.profile_count += 1
         if (not self.nametag and (not self.expected_address or self.header_depth)
                 and {"db-user-tag", "is-cex"}.issubset(classes)):
             self.nametag = html.unescape(values.get("title", "")).strip()
@@ -352,7 +353,8 @@ class _DeBankCexTagParser(HTMLParser):
             self.header_text.append(data)
 
     def profile_matches(self) -> bool:
-        return self.profile_seen and self.expected_address in " ".join(self.header_text).lower()
+        addresses = {text.strip().lower() for text in self.header_text if is_address(text.strip())}
+        return self.profile_count == 1 and addresses == {self.expected_address}
 
 
 def extract_debank_cex_metadata(page_html: str, expected_address: str = "") -> dict[str, Any]:
@@ -797,6 +799,53 @@ def run_api_audit(candidates: list[dict[str, Any]], api_key: str, delay: float) 
     }
 
 
+def discovery_batch(pool, state, labels, limit):
+    """Cover new large balances, recent flows and the oldest checks in each batch."""
+    if limit <= 0:
+        return []
+    checked = normalize_debank_rotation_state(state)["debank"]["addresses"]
+    ordered, _ = select_debank_rotation_candidates(pool, state, set(labels), len(pool))
+    new = [row for row in ordered if row["address"] not in checked]
+    old = [row for row in ordered if row["address"] in checked]
+    reserve = max(1, limit // 4)
+    largest = sorted(new, key=lambda row: -row["currentBalance"])[:reserve]
+    priority = {row["address"] for row in largest}
+    rest = [row for row in new if row["address"] not in priority]
+    return (largest + old[:reserve] + rest + old[reserve:])[:limit]
+
+
+def discover_exchanges(directory: Path, state_path: Path, limit: int, delay: float):
+    """Scheduled discovery reads the published snapshots, never the tracked archive."""
+    labels = load_labels()
+    state = load_debank_rotation_state(state_path if state_path.exists() else DEFAULT_ROTATION_STATE)
+    pool = collect_candidates(labels, 10000, 10000, 0, False, directory=directory)
+    if not pool:
+        raise RuntimeError("Empty holder and flow candidate pool")
+    batch = discovery_batch(pool, state, labels, limit)
+    if not batch:
+        print("No unlabelled candidates.")
+        return
+    chrome = find_chrome_binary()
+    # A changed profile layout can otherwise appear to be a successful run with zero badges.
+    for control in ("0x4e19698c366f7dcd1cfad4d7f621b4d275bb1a6c", "0x4d7a15dc073fa6ffd1c142ccde64f6f676166a73"):
+        badge, error = fetch_debank_cex_metadata(control, chrome)
+        if badge and badge.get("profileAddress") == control:
+            break
+    else:
+        raise RuntimeError(f"DeBank control profiles failed: {error or 'missing exchange badge'}")
+    report = run_debank_page_audit(batch, delay, chrome)
+    errors = len(report["errors"])
+    if errors == len(batch):
+        raise RuntimeError("No DeBank candidate profile could be verified")
+    if errors:
+        print(f"::warning::{errors} DeBank profiles unavailable. Retrying in rotation.")
+    now = datetime.now(timezone.utc)
+    result = apply_confirmed_cex_labels(report["confirmedCexSuggestions"], labels, verified_at=now.date().isoformat())
+    updated = record_debank_rotation_results(state, report, now.isoformat())
+    save_debank_rotation_state(state_path, updated)
+    print(f"Profiles loaded: {len(batch)-errors}/{len(batch)}. New direct exchange identities: {len(result['added'])}.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Audit DOLO CEX labels with Etherscan nametag metadata.")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="Path to write JSON report.")
@@ -818,7 +867,13 @@ def main() -> int:
         type=int,
         default=int(os.environ.get("DOLO_CEX_DEBANK_MAX_CANDIDATES", "20")),
     )
+    parser.add_argument("--discover-from", type=Path, help="Verify direct DeBank badges from a fresh snapshot directory.")
     args = parser.parse_args()
+    if args.discover_from:
+        if not args.apply_confirmed or args.no_debank or args.no_api or not 1 <= args.debank_max_candidates <= 50:
+            parser.error("Discovery requires --apply-confirmed, network checks and a batch of 1–50")
+        discover_exchanges(args.discover_from, Path(args.state_file), args.debank_max_candidates, args.delay)
+        return 0
 
     labels = load_labels()
     candidate_pool = collect_candidates(
