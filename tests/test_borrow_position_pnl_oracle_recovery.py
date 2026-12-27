@@ -64,10 +64,14 @@ class RecoveryTests(unittest.TestCase):
  def test_source_rpc_request_integration_uses_anchored_immutable_cache(self):
   import fetch_borrow_position_pnl as producer
   replay=Replay()
+  replay.replace('eth_chainId',[],hex(42161))
+  replay.replace('eth_getBlockByNumber',[hex(510338545),False],dict(h(510338545),number=hex(510338545)))
   def transport(request,timeout=None):
    q=json.loads(request.data);return io.BytesIO(json.dumps(replay.response(q['method'],q['params'])).encode())
   with tempfile.TemporaryDirectory() as cache,patch.object(producer,'urlopen',side_effect=transport),patch.object(producer.time,'sleep'):
-   source=producer.Source('arbitrum',cache);result=recover(source.rpc)
+   source=producer.Source('arbitrum',cache)
+   for gate in source.archive_pacers.values():gate.interval=0
+   result=recover(source.rpc)
    self.assertEqual(result['price'],122995496072081441);self.assertTrue(source.refs)
    calls_before=source.requests;result2=recover(source.rpc);self.assertEqual(result2,result);self.assertEqual(source.requests,calls_before)
  def test_offline_validator_recomputes_both_reconstructed_quote_types(self):

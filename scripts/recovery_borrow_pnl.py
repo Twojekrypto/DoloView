@@ -43,12 +43,12 @@ def needs_collection(candidate, now):
         return 0 <= now - cutoff(data) <= FRESHNESS_SECONDS - 32 * 60
     if candidate.is_file() and fresh(candidate.read_bytes()):
         return False
-    published = previous_file(NAME)
+    published = previous_file(NAME, large_bundle=True)
     return published is None or not fresh(published)
 
 
 def build(path):
-    baseline=previous_file(NAME)
+    baseline=previous_file(NAME, large_bundle=True)
     if baseline:
         expand(baseline,ROOT)
     subprocess.run([sys.executable,'fetch_borrow_position_pnl.py','--cache','.cache/borrow-position-pnl',
@@ -68,7 +68,7 @@ def build(path):
 
 
 def stage(candidate, output):
-    old = previous_file(NAME)
+    old = previous_file(NAME, large_bundle=True)
     data = candidate.read_bytes() if candidate.is_file() else None
     if data is not None and not 0 <= time.time() - cutoff(data) <= FRESHNESS_SECONDS:
         data = None

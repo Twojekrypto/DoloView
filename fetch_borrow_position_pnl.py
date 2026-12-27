@@ -30,7 +30,8 @@ import scan_earn_netflow as decoder
 BASE='https://subgraph.api.dolomite.io/api/public/1301d2d1-7a9d-4be4-9e9a-061cb8611549/subgraphs/'
 CONFIG={
  'ethereum': dict(chainId=1,graph='dolomite-ethereum',rpc='https://mainnet.gateway.tenderly.co',chunk=9999,confirmations=64,span=260000),
- 'arbitrum': dict(chainId=42161,graph='dolomite-arbitrum',graph_url='https://api.goldsky.com/api/public/project_clyuw4gvq4d5801tegx0aafpu/subgraphs/dolomite-arbitrum/latest/gn',rpc='https://arbitrum.gateway.tenderly.co',chunk=49999,confirmations=256,span=12000000),
+ 'arbitrum': dict(chainId=42161,graph='dolomite-arbitrum',graph_url='https://api.goldsky.com/api/public/project_clyuw4gvq4d5801tegx0aafpu/subgraphs/dolomite-arbitrum/latest/gn',rpc='https://arb1.arbitrum.io/rpc',rpc_interval=0.15,
+                  archives=('https://arbitrum-one.public.blastapi.io','https://arbitrum.rpc.thirdweb.com'),chunk=49999,confirmations=256,span=12000000),
  'berachain': dict(chainId=80094,graph='dolomite-berachain-mainnet',rpc='https://rpc.berachain.com/',chunk=9999,confirmations=64,span=1600000,rpc_interval=1.0),
 }
 ORACLE='0x223e16b9e4703ea2acd14a8caa0fcbbf4a42d3e8b7a33234e841bd1808ee9ec0'
@@ -174,6 +175,10 @@ def rate_retry_delay(headers, attempt):
     return min(max(seconds, 1.0), 60.0)
 
 
+class ArchiveMismatch(ValueError):
+    """The state provider disagrees with the network or pinned log source."""
+
+
 class RpcRevert(ValueError):
     """A retained deterministic EVM response, distinct from transport failure."""
     def __init__(self,response):
@@ -193,6 +198,13 @@ class Source:
         # aggregate one-request/second start rate, not a per-thread sleep.
         self.rpc_pacer = RequestPacer(self.config.get('rpc_interval', 0.0))
         self.graph_pacer = RequestPacer(0.0)
+        # Arbitrum's public sequencer endpoint serves long log ranges but can
+        # prune historical state. Keep explicit operator RPC overrides intact.
+        self.archives = self.config.get('archives', ()) if self.rpc_url == self.config['rpc'] else ()
+        self.archive_pacers = {url: RequestPacer(0.25) for url in self.archives}
+        self.archive_lock = threading.Lock()
+        self.archive_pins = set()
+        self.archive_index = 0
 
     def request(self,url,payload,anchor=None):
         key=digest({'source':url,'request':payload,'anchor':anchor})
@@ -201,7 +213,7 @@ class Source:
             saved=json.loads(path.read_text())
             if saved.get('responseHash')!=digest(saved['response']): raise ValueError('Corrupt immutable source cache')
             self.refs.add(key);self.hits+=1;return saved['response']
-        pacer = self.rpc_pacer if url == self.rpc_url else self.graph_pacer
+        pacer = self.rpc_pacer if url == self.rpc_url else self.archive_pacers.get(url, self.graph_pacer)
         method = payload.get('method', 'graphql')
         for attempt in range(8):
             try:
@@ -226,7 +238,7 @@ class Source:
                     # exception: configured providers may contain credentials.
                     print(f'[borrow-pnl] chain={self.chain} method={method} status={error.code} attempt={attempt+1}/8 cooldownSeconds={delay if delay is not None else 0}',flush=True)
                     terminal = error.code in (400,401,403,404) or attempt == 7 or (not rate_limited and attempt >= 2)
-                    if terminal:
+                    if terminal or (url in self.archive_pacers and rate_limited and attempt >= 1):
                         raise HTTPError('',error.code,HTTP_REASONS.get(error.code,'HTTP failure'),{},None) from None
                     if rate_limited:
                         continue
@@ -239,8 +251,43 @@ class Source:
             tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(saved,separators=(',',':')));os.replace(tmp,path);self.refs.add(key)
         return data
 
+    def _archive_read(self, payload, anchor):
+        tag = payload['params'][1]
+        if not anchor or not isinstance(tag, str) or not re.fullmatch('0x[0-9a-fA-F]+', tag):
+            raise ValueError('Historical state requires an exact block and hash')
+        start = self.archive_index
+        for offset in range(len(self.archives)):
+            index = (start + offset) % len(self.archives)
+            url = self.archives[index]
+            try:
+                # A replacement archive must independently agree with the
+                # requested boundary. Never retry a revert on another archive.
+                with self.archive_lock:
+                    key = (url, tag, anchor)
+                    if key not in self.archive_pins:
+                        def check(method, params):
+                            return self.request(url, dict(payload, method=method, params=params))['result']
+                        if int(check('eth_chainId', []), 16) != self.config['chainId']:
+                            raise ArchiveMismatch('Unexpected archive chain')
+                        block = check('eth_getBlockByNumber', [tag, False])
+                        if not block or block['hash'] != anchor or int(block['number'], 16) != int(tag, 16):
+                            raise ArchiveMismatch('Archive does not match the pinned block')
+                        self.archive_pins.add(key)
+                response = self.request(url, payload, anchor)
+                self.archive_index = index
+                return response
+            except OSError as exc:
+                if isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                if offset + 1 == len(self.archives):
+                    raise
+
     def rpc(self,method,params,anchor=None):
-        response=self.request(self.rpc_url,{'jsonrpc':'2.0','id':1,'method':method,'params':params},anchor)
+        payload={'jsonrpc':'2.0','id':1,'method':method,'params':params}
+        if self.archives and method in ('eth_call','eth_getCode'):
+            response=self._archive_read(payload,anchor)
+        else:
+            response=self.request(self.rpc_url,payload,anchor)
         if isinstance(response.get('error'),dict):raise RpcRevert(response)
         return response['result']
 
@@ -324,6 +371,8 @@ class Source:
                 index=words(self.call('56ea84b2'+arg,header));price=words(self.call('8928378e'+arg,header))
                 if len(index)!=3 or len(price)!=1 or price[0]<=0:raise ValueError('Missing quote/index')
                 return market,dict(borrow=index[0],supply=index[1],price=price[0])
+            except ArchiveMismatch:
+                raise
             except Exception as error:
                 return market,dict(error='contract_revert' if 'revert' in str(error).lower() else 'provider_failure',failureType=type(error).__name__)
         with ThreadPoolExecutor(max_workers=2) as pool:results=dict(pool.map(get,sorted(markets,key=int)))
@@ -696,6 +745,8 @@ def getter_audit(source,header,account,expected):
 
 def collect_chain(chain,cache,target,include_activity=False):
     source=Source(chain,cache); started=time.time()
+    if int(source.rpc('eth_chainId',[]),16) != source.config['chainId']:
+        raise ValueError('Unexpected chain for historical P&L')
     meta=source.graph('{_meta{block{number} deployment hasIndexingErrors}}')['_meta']
     if meta['hasIndexingErrors']:raise ValueError('Graph indexing errors')
     head=source.block(int(meta['block']['number'])-source.config['confirmations'])

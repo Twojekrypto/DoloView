@@ -20,7 +20,7 @@ ICONS = 'dolomite-token-icons.generated.js'
 WLFI = 'data/wlfi-markets/latest.json'
 
 
-def previous_file(name, base=BASE):
+def previous_file(name, base=BASE, *, large_bundle=False):
     archive = os.environ.get('PUBLISHED_TAR')
     if base == BASE and archive:
         # Never extract paths from a tar. Read only the explicitly requested file.
@@ -34,8 +34,11 @@ def previous_file(name, base=BASE):
             return tar.extractfile(entry).read()
     for attempt in range(3):
         try:
-            response = requests.get(base + name, params={'recovery': time.time_ns()},
-                                    timeout=25, allow_redirects=False)
+            # A cold CDN miss for the compressed history can exceed 25 s.
+            # Retry a timed-out origin read via the stable public cache key.
+            params = None if large_bundle and attempt else {'recovery': time.time_ns()}
+            response = requests.get(base + name, params=params,
+                                    timeout=(10, 90) if large_bundle else 25, allow_redirects=False)
             if response.status_code == 404 and attempt == 0:
                 return None
             if response.status_code != 200:

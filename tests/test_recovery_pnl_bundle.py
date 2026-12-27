@@ -12,6 +12,20 @@ from recovery_borrow_pnl import ACTIVITY, PARENT, expand, needs_collection, stag
 
 
 class PublicPnlBundleTests(unittest.TestCase):
+    def test_slow_download_retries_public_zip_with_a_longer_read_budget(self):
+        import requests
+        from recovery_market_feeds import previous_file
+        reply = requests.Response()
+        reply.status_code = 200
+        reply._content = b'bundle'
+        with patch.dict('os.environ', PUBLISHED_TAR=''), patch('recovery_market_feeds.time.sleep'), \
+                patch('recovery_market_feeds.requests.get',side_effect=[requests.ReadTimeout(), reply]) as get:
+            self.assertEqual(previous_file('verified-borrow-pnl.zip',large_bundle=True), b'bundle')
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.kwargs['timeout'], (10,90))
+        self.assertIsNone(get.call_args.kwargs['params'])
+
+
     def test_expired_input_collects_again_and_newer_verified_source_is_reused(self):
         def pack(stamp):
             stream=io.BytesIO()
