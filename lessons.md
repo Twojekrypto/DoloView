@@ -6,6 +6,7 @@ Zachowuj tu krótkie reguły, które chronią przed powrotem błędu. Szczegół
 
 - Licz wei na liczbach całkowitych. Nie używaj `parseFloat` do kwot źródłowych. Zachowuj precyzję tokena i zaokrąglaj dopiero do prezentacji. Limit 1 wei i limit 0 mogą mieć różne znaczenie.
 - Przy RPC sprawdzaj sieć, blok, zakres logów i kompletność stron. Porównuj niezależne źródła, gdy zakres jest podejrzanie pusty. Obsługuj błędy jawnie. Unikaj `except: pass`. Zapisuj postęp po sprawdzonym zakresie.
+- W Borrow P&L na Arbitrum oddziel pobieranie logów od odczytu stanu archiwalnego. Przed wyceną potwierdź sieć i hash bloku. W Earn zapasowy węzeł nie może potwierdzać własnych logów. Po awarii RPC powtórz odczyt tego samego zakresu i sprawdź zgodność zdarzeń. W Revenue ponawiaj przejściowe błędy odczytu w ramach limitu czasu dostawcy.
 - Deduplikuj zdarzenia według sieci, transakcji i indeksu logu. Zachowaj rynek, subkonto i kolejność operacji. Po wznowieniu uzgodnij stan końcowy ze stanem kontraktu w tym samym bloku.
 - Pilnuj czasu pochodzenia danych. Przy ponownej publikacji zachowaj datę odczytu sald, cen i historii. Przy awarii zachowaj ostatni poprawny zestaw z jego datą. Nie zastępuj braków zerem ani nie zatrzymuj niezależnych raportów.
 - Do wznowień używaj ograniczonej pamięci podręcznej. Duże raporty kompresuj, ogranicz retencję artefaktów i sprawdź odtworzenie archiwum przed rotacją. Do Git trafiają kod, testy i trwałe decyzje, w tym potwierdzone etykiety.

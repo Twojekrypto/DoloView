@@ -83,6 +83,38 @@ class AuditDolomiteRevenueOnchainTest(unittest.TestCase):
     def test_arbitrum_archive_fallback_finishes_when_primary_endpoints_have_no_state(self):
         self.assert_archive_fallback_finishes("arbitrum", "https://arbitrum.gateway.tenderly.co")
 
+    def test_arbitrum_additional_archive_confirms_closed_day(self):
+        self.assert_archive_fallback_finishes("arbitrum", "https://arbitrum.rpc.thirdweb.com")
+
+    def test_archive_throttling_retries_the_same_rpc_read_within_budget(self):
+        import requests
+        from audit_dolomite_revenue_onchain import make_web3
+        def response(status):
+            reply = requests.Response()
+            reply.status_code = status
+            reply._content_consumed = True
+            reply.headers["Retry-After"] = "6"
+            reply._content = b'{"jsonrpc":"2.0","id":0,"result":"0xa4b1"}'
+            return reply
+        with mock.patch.object(requests.Session, "post", side_effect=[response(429), response(200)]) as post, \
+                mock.patch("audit_dolomite_revenue_onchain.time.sleep") as sleep:
+            make_web3("https://archive.invalid", CHAIN_CONFIGS["arbitrum"])
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args_list[0], post.call_args_list[1])
+            sleep.assert_called_once_with(6)
+        with mock.patch.object(requests.Session, "post", return_value=response(403)) as post:
+            with self.assertRaises(requests.HTTPError):
+                make_web3("https://archive.invalid", CHAIN_CONFIGS["arbitrum"])
+            self.assertEqual(post.call_count, 1)
+        with mock.patch.object(requests.Session, "post", return_value=response(429)) as post, \
+                mock.patch("audit_dolomite_revenue_onchain.time.sleep"):
+            with self.assertRaises(requests.HTTPError):
+                make_web3("https://archive.invalid", CHAIN_CONFIGS["arbitrum"])
+            self.assertEqual(post.call_count, 4)
+        with mock.patch.object(requests.Session, "post", return_value=response(200)):
+            with self.assertRaisesRegex(ValueError, "wrong chain"):
+                make_web3("https://archive.invalid", CHAIN_CONFIGS["ethereum"])
+
     def test_berachain_archive_fallback_finishes_when_primary_endpoints_have_no_state(self):
         self.assert_archive_fallback_finishes("berachain", "https://berachain.gateway.tenderly.co")
 

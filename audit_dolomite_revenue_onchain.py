@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, getcontext
 
 import requests
+from urllib3.util.retry import Retry
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 
@@ -158,6 +159,7 @@ CHAIN_CONFIGS = {
         "archiveRpcFallbacks": [
             "https://arbitrum.gateway.tenderly.co",
             "https://arbitrum-one.public.blastapi.io",
+            "https://arbitrum.rpc.thirdweb.com",
         ],
     },
     "berachain": {
@@ -482,8 +484,37 @@ def find_block_at_or_before(w3, timestamp, endpoint_started_at=None):
     return low
 
 
+class AuditRpcSession(requests.Session):
+    """Retry a transient read in place instead of losing the entire market scan."""
+
+    def post(self, url, *args, **kwargs):
+        for attempt in range(4):
+            delay = 2 ** (attempt + 1)
+            try:
+                reply = super().post(url, *args, **kwargs)
+            except (requests.Timeout, requests.ConnectionError):
+                if attempt == 3:
+                    raise
+            else:
+                if reply.status_code not in (429, 500, 502, 503, 504) or attempt == 3:
+                    return reply
+                wait = Retry().get_retry_after(reply) or 0
+                if wait > 20:
+                    # Let the caller select the next archive instead of
+                    # hitting this one before its requested cooldown ends.
+                    return reply
+                reply.close()
+                delay = max(delay, wait)
+            time.sleep(delay)
+
+
 def make_web3(endpoint, config):
-    w3 = Web3(Web3.HTTPProvider(endpoint, request_kwargs={"timeout": REVENUE_AUDIT_RPC_TIMEOUT_SECONDS}))
+    # One retry policy only. The default Web3 policy also retries 403s.
+    w3 = Web3(Web3.HTTPProvider(endpoint, session=AuditRpcSession(), exception_retry_configuration=None,
+                                request_kwargs={"timeout": REVENUE_AUDIT_RPC_TIMEOUT_SECONDS}))
+    expected = {"Ethereum": 1, "Arbitrum": 42161, "Berachain": 80094}.get(config["name"])
+    if expected is not None and w3.eth.chain_id != expected:
+        raise ValueError("Revenue archive is on the wrong chain")
     if config.get("poa"):
         w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
     return w3
@@ -493,10 +524,15 @@ def token_metadata(w3, token, block_identifier):
     contract = w3.eth.contract(address=Web3.to_checksum_address(token), abi=ERC20_ABI)
     try:
         symbol = contract.functions.symbol().call(block_identifier=block_identifier)
+    except requests.RequestException:
+        raise
     except Exception:
         symbol = token[:10]
     try:
         decimals = int(contract.functions.decimals().call(block_identifier=block_identifier))
+    except requests.RequestException:
+        # A temporary outage is not evidence that the token has 18 decimals.
+        raise
     except Exception:
         decimals = 18
     return str(symbol), decimals
