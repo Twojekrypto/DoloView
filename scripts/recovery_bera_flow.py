@@ -93,7 +93,7 @@ def advance(doc, reader, target):
         raise ValueError('Invalid netflow target')
     def pinned(number):
         params = [hex(number), False]
-        block = call(reader.url, 'eth_getBlockByNumber', params)
+        block = reader.header(number)
         independent = call('https://rpc.berachain.com/', 'eth_getBlockByNumber', params)
         if not block['hash'] or block['hash'] != independent['hash'] or int(block['number'], 16) != number:
             raise ValueError('Netflow providers disagree on the pinned block')

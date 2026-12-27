@@ -8,15 +8,50 @@ import time
 from apply_earn_subaccount_history_delta import apply_delta_histories
 from scan_earn_netflow import ALL_EVENTS, CHAINS
 from scan_earn_subaccount_history_events import scan_chain_to_event_shards
-from scripts.earn_berachain_rpc import SnapshotReadError, alternate_logs, call, endpoint, verify
+from scripts.earn_berachain_rpc import RpcUnavailable, call, endpoint, verify
+
+OFFICIAL = 'https://rpc.berachain.com/'
+INDEX = 'https://berachain.gateway.tenderly.co'
+CONTROL = 'https://berachain.drpc.org'
+FULL_RANGE_BACKUP = 'https://berachain.rpc.thirdweb.com'
 
 
 class ArchiveReader:
     def __init__(self, url, pool):
         self.url = url
         self.pool = pool
+        try:
+            self.head = self._verified_head(url)
+        except RpcUnavailable:
+            self._switch_control()
+
+    @staticmethod
+    def _verified_head(url):
         verify(url, compact=True)
-        self.head = int(call(url, 'eth_blockNumber', []), 16)
+        return int(call(url, 'eth_blockNumber', []), 16)
+
+    def _switch_control(self):
+        # The control must never become either of the two full-range sources.
+        head = self._verified_head(CONTROL)
+        self.url = CONTROL
+        self.head = head
+        print('Berachain: switched to fingerprint-verified independent control.', flush=True)
+
+    def control(self, read):
+        try:
+            return read(self.url)
+        except RpcUnavailable:
+            if self.url == CONTROL:
+                raise
+            self._switch_control()
+            return read(self.url)
+
+    def header(self, number):
+        def read(url):
+            if number > self.head:
+                raise ValueError('Berachain verifier is behind the requested block')
+            return call(url, 'eth_getBlockByNumber', [hex(number), False])
+        return self.control(read)
 
     def read(self, url, first, last):
         margin = CHAINS['berachain']['margin'].lower()
@@ -24,10 +59,13 @@ class ArchiveReader:
                  'topics': [list(ALL_EVENTS)]}
         try:
             logs = call(url, 'eth_getLogs', [query])
-        except SnapshotReadError:
-            if url != 'https://rpc.berachain.com/':
+        except RpcUnavailable:
+            if url != OFFICIAL:
                 raise
-            logs = alternate_logs(first, last)
+            # dRPC is reserved for the third check even if the private RPC
+            # stops responding halfway through this exact range.
+            verify(FULL_RANGE_BACKUP, compact=True)
+            logs = call(FULL_RANGE_BACKUP, 'eth_getLogs', [query])
         if not isinstance(logs, list) or any(row['address'].lower() != margin or row.get('removed')
                 or not first <= int(row['blockNumber'], 16) <= last for row in logs):
             raise ValueError(f'Invalid historical logs for blocks {first}-{last}')
@@ -37,7 +75,7 @@ class ArchiveReader:
         events = []
         for start in range(first, last+1, 1000):
             end = min(start+999,last)
-            sources = ('https://rpc.berachain.com/', 'https://berachain.gateway.tenderly.co')
+            sources = (OFFICIAL, INDEX)
             one, two = self.pool.map(lambda source: self.read(source, start, end), sources)
             if log_signature(one) != log_signature(two):
                 raise ValueError(f'Public history providers disagree for blocks {start}-{end}')
@@ -48,9 +86,13 @@ class ArchiveReader:
                 window = start + (int(row['blockNumber'],16)-start)//10*10
                 windows.setdefault(window,[]).append(row)
             for block, expected in sorted(windows.items()):
-                actual = self.read(self.url, block, min(end,block+9))
+                def check(url):
+                    if self.url == CONTROL and min(end, block+9) > self.head:
+                        raise ValueError('Berachain verifier is behind the control window')
+                    return self.read(url, block, min(end,block+9))
+                actual = self.control(check)
                 if log_signature(actual) != log_signature(expected):
-                    raise ValueError(f'Authenticated history disagrees near block {block}')
+                    raise ValueError(f'Independent control disagrees near block {block}')
                 time.sleep(0.35)
             events.extend(one)
         return events
@@ -94,7 +136,7 @@ def refresh(root):
         reader = ArchiveReader(endpoint(), pool)
         if target > reader.head:
             raise ValueError('RPC has not reached the snapshot block')
-        block = call(reader.url, 'eth_getBlockByNumber', [hex(target), False])
+        block = reader.header(target)
         if int(block['number'], 16) != target or not block['hash']:
             raise ValueError('Missing snapshot block')
         public_block = call('https://rpc.berachain.com/', 'eth_getBlockByNumber', [hex(target), False])
@@ -120,7 +162,7 @@ def refresh(root):
             appended += result['eventCount']
         if cutoffs(out/chain) != dict.fromkeys(addresses, target):
             raise ValueError('Restored history does not cover every selected wallet')
-        if call(reader.url, 'eth_getBlockByNumber', [hex(target), False])['hash'] != block['hash']:
+        if reader.header(target)['hash'] != block['hash']:
             raise ValueError('Pinned block changed during replay')
         manifest = json.loads((out/'manifest.json').read_bytes())
         meta = manifest['chains'][chain]

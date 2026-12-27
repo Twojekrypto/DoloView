@@ -8,19 +8,21 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 
 from apply_earn_subaccount_history_delta import apply_delta_histories
 from scan_earn_netflow import ALL_EVENTS, CHAINS, decode_log_entries
 from scan_earn_subaccount_history_events import scan_chain_to_event_shards
 from scripts.earn_owner_index import advance_index, index_path, load_index, reconcile_existing
-from scripts.earn_berachain_rpc import RangeLimited, call
+from scripts.earn_berachain_rpc import RangeLimited, RpcUnavailable, call
 from scripts.refresh_earn_berachain import log_signature
 
 
 SOURCES = {
     'ethereum': (1, ('https://mainnet.gateway.tenderly.co', 'https://rpc.mevblocker.io'), 1_250, 50_000),
-    'arbitrum': (42161, ('https://arb1.arbitrum.io/rpc', 'https://arbitrum.gateway.tenderly.co'), 10_000, 1_200_000),
+    'arbitrum': (42161, ('https://arb1.arbitrum.io/rpc', 'https://arb-one.api.pocket.network'), 10_000, 1_800_000),
 }
+ARB_BACKUP = 'https://public-arb-mainnet.fastnode.io'
 ADDRESS = re.compile(r'0x[0-9a-f]{40}')
 HASH = re.compile(r'0x[0-9a-f]{64}')
 
@@ -30,21 +32,43 @@ class QuorumReader:
         self.chain = chain
         self.pool = pool
         self.observed = []
+        self.anchors = {}
+        self.use_backup = False
         chain_id, self.sources, self.chunk_size, _ = SOURCES[chain]
         self.margin = CHAINS[chain]['margin'].lower()
         heads = []
         for source in self.sources:
-            if int(call(source, 'eth_chainId', []), 16) != chain_id:
+            if int(self._call(source, 'eth_chainId', []), 16) != chain_id:
                 raise ValueError(f'{chain}: archive source is on the wrong chain')
-            heads.append(int(call(source, 'eth_blockNumber', []), 16))
+            heads.append(int(self._call(source, 'eth_blockNumber', []), 16))
         self.head = min(heads)
+
+    def _call(self, source, method, params):
+        if self.chain != 'arbitrum' or source != self.sources[1]:
+            return call(source, method, params)
+        if not self.use_backup:
+            try:
+                return call(source, method, params)
+            except RpcUnavailable:
+                # The replacement never acts as both sides of the comparison.
+                if int(call(ARB_BACKUP, 'eth_chainId', []), 16) != SOURCES[self.chain][0]:
+                    raise ValueError('arbitrum: backup on wrong network')
+                height = int(call(ARB_BACKUP, 'eth_blockNumber', []), 16)
+                for number, (block_hash, timestamp) in self.anchors.items():
+                    block = call(ARB_BACKUP, 'eth_getBlockByNumber', [hex(number), False])
+                    if (number > height or not block or int(block['number'], 16) != number or
+                            block['hash'].lower() != block_hash or int(block['timestamp'], 16) != timestamp):
+                        raise ValueError('arbitrum: backup archives disagree on pinned block')
+                self.use_backup = True
+                print('Arbitrum: switched the independent log reader after a temporary outage.', flush=True)
+        return call(ARB_BACKUP, method, params)
 
     def anchor(self, number):
         if not 0 < number <= self.head:
             raise ValueError(f'{self.chain}: archives have not reached block {number:,}')
 
         def header(source):
-            block = call(source, 'eth_getBlockByNumber', [hex(number), False])
+            block = self._call(source, 'eth_getBlockByNumber', [hex(number), False])
             if not isinstance(block, dict) or int(block['number'], 16) != number:
                 raise ValueError(f'{self.chain}: missing pinned block {number:,}')
             block_hash = block['hash'].lower()
@@ -56,12 +80,13 @@ class QuorumReader:
         one, two = self.pool.map(header, self.sources)
         if one != two:
             raise ValueError(f'{self.chain}: archives disagree at pinned block {number:,}')
+        self.anchors[number] = one
         return one
 
     def _read(self, source, first, last):
         query = {'fromBlock': hex(first), 'toBlock': hex(last), 'address': self.margin,
                  'topics': [ALL_EVENTS]}
-        logs = call(source, 'eth_getLogs', [query])
+        logs = self._call(source, 'eth_getLogs', [query])
         if not isinstance(logs, list) or any(
                 row['address'].lower() != self.margin or row.get('removed') is not False
                 or not first <= int(row['blockNumber'], 16) <= last
@@ -95,6 +120,8 @@ class QuorumReader:
         events = []
         for start in range(first, last + 1, self.chunk_size):
             events.extend(self._verified_range(start, min(start + self.chunk_size - 1, last)))
+        if self.chain == 'arbitrum':
+            time.sleep(0.25)
         self.observed.extend(events)
         return events
 

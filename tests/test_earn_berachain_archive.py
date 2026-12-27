@@ -64,6 +64,38 @@ class BerachainArchiveTest(unittest.TestCase):
                    logIndex='0x1',topics=['c'],data='0x00')
         self.assertNotEqual(log_signature([row]),log_signature([{**row,'data':'0x01'}]))
 
+    def test_rate_limited_private_reader_uses_an_independent_verified_control(self):
+        from scripts import refresh_earn_berachain as bera
+        pool = type('Pool', (), {'map':staticmethod(map)})
+        with patch.object(bera,'verify',side_effect=[rpc.RpcUnavailable(),10]) as check, \
+                patch.object(bera,'call',return_value='0xff'), patch.object(bera.time,'sleep'):
+            reader = ArchiveReader('https://primary.invalid', pool)
+            self.assertEqual(reader.head, 255)
+            self.assertEqual(reader.url, bera.CONTROL)
+            self.assertEqual([x.args[0] for x in check.call_args_list], ['https://primary.invalid',bera.CONTROL])
+            with patch.object(reader,'read',return_value=[]) as read:
+                self.assertEqual(reader.logs(12,21),[])
+                self.assertEqual(len({x.args[0] for x in read.call_args_list}),3)
+
+    def test_invalid_fingerprint_must_not_trigger_fallback(self):
+        from scripts import refresh_earn_berachain as bera
+        with patch.object(bera,'verify',side_effect=ValueError('bad fingerprint')) as check:
+            with self.assertRaisesRegex(ValueError,'fingerprint'):
+                ArchiveReader('https://primary.invalid',None)
+            self.assertEqual(check.call_count,1)
+
+    def test_busy_while_reading_retries_the_same_control_window_and_detects_a_missing_log(self):
+        from scripts import refresh_earn_berachain as bera
+        pool = type('Pool', (), {'map':staticmethod(map)})
+        with patch.object(bera,'verify'), patch.object(bera,'call',return_value='0xff'), patch.object(bera.time,'sleep'):
+            reader = ArchiveReader('https://primary.invalid',pool)
+            row = dict(blockNumber=hex(111),blockHash='a',transactionIndex='0x0',
+                       transactionHash='b',logIndex='0x1',topics=['c'],data='d')
+            with patch.object(reader,'read',side_effect=[[row],[row],[],rpc.RpcUnavailable(),[]]) as read:
+                with self.assertRaisesRegex(ValueError,'disagrees'):
+                    reader.logs(101,121)
+                self.assertEqual(read.call_args.args,(bera.CONTROL,111,120))
+
     def test_supports_both_the_url_and_key_formats(self):
         key = 'x'*32
         url = 'https://berachain-mainnet.g.alchemy.com/v2/'+key

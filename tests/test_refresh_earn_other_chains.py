@@ -78,6 +78,34 @@ class EarnOtherChainsTests(unittest.TestCase):
             refresh.refresh(self.root, CHAIN, max_blocks=max_blocks)
         return output.getvalue()
 
+    def test_arb_replacement_must_confirm_the_pinned_block_before_reading_logs(self):
+        for mismatch in (False, True):
+            seen = []
+            def read(url, method, params):
+                if url == refresh.ARB_BACKUP:
+                    seen.append(method)
+                if method == 'eth_chainId':
+                    return hex(42161)
+                if method == 'eth_blockNumber':
+                    return hex(TARGET + 100)
+                if url == refresh.SOURCES['arbitrum'][1][1] and method == 'eth_getLogs':
+                    raise archive.RpcUnavailable()
+                if url == refresh.ARB_BACKUP and method == 'eth_getBlockByNumber' and mismatch:
+                    return dict(rpc(url,method,params),hash='0x'+'0'*64)
+                if method == 'eth_getLogs':
+                    return []
+                return rpc(url, method, params)
+            with ThreadPoolExecutor(max_workers=2) as pool, patch.object(refresh,'call',side_effect=read):
+                reader = refresh.QuorumReader('arbitrum', pool)
+                reader.anchor(TARGET)
+                if mismatch:
+                    with self.assertRaisesRegex(ValueError,'disagree'):
+                        reader.logs(TARGET-10,TARGET)
+                    self.assertNotIn('eth_getLogs',seen)
+                else:
+                    self.assertEqual(reader.logs(TARGET-10,TARGET),[])
+                    self.assertEqual(seen,['eth_chainId','eth_blockNumber','eth_getBlockByNumber','eth_getLogs'])
+
     def test_replays_existing_history_and_reports_unbootstrapped_snapshot_wallets(self):
         output = self.run_replay()
         published = json.loads(self.owner_history.read_text())

@@ -25,7 +25,11 @@ def endpoint():
     return value
 
 
-class SnapshotReadError(RuntimeError):
+class RpcUnavailable(RuntimeError):
+    """Only transport and temporary capacity errors are eligible for failover."""
+
+
+class SnapshotReadError(RpcUnavailable):
     pass
 
 
@@ -42,7 +46,7 @@ def call(url, method, params):
                                      timeout=(8, 30), allow_redirects=False)
         except requests.RequestException:
             if attempt == 4:
-                raise RuntimeError('RPC connection timed out or failed') from None
+                raise RpcUnavailable('RPC connection timed out or failed') from None
         else:
             if response.status_code not in (429, 500, 502, 503, 504):
                 try:
@@ -61,10 +65,11 @@ def call(url, method, params):
                     connections.http.close()
                     if attempt >= (1 if method == 'eth_getLogs' else 4):
                         raise SnapshotReadError(f'RPC internal error persisted for {method}')
-                elif error.get('code') != 429:
+                elif error.get('code') != 429 and not (error.get('code') == -32005 and 'rate limit' in message):
                     raise RuntimeError(f"RPC rejected {method} (HTTP {response.status_code}, RPC {error.get('code')})")
-        time.sleep(2**attempt)
-    raise RuntimeError(f'RPC rate limit persisted for {method}')
+        if attempt < 4:
+            time.sleep(2**attempt)
+    raise RpcUnavailable(f'RPC capacity or service errors persisted for {method}')
 
 
 def alternate_logs(first, last):
