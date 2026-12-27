@@ -57,3 +57,33 @@ class ArbitrumReads(unittest.TestCase):
             with patch.object(source,'request',return_value={'result':'0x1234'}) as read:
                 self.assertEqual(source.call('00', self.header), '0x1234')
                 self.assertEqual(read.call_args.args[0], 'https://configured.invalid')
+
+class ActivityTimestamps(unittest.TestCase):
+    def setUp(self):
+        self.opening = dict(number=10, timestamp=100)
+        self.closing = dict(number=15, timestamp=150)
+        self.event = dict(txHash='0xAb', logIndex=1, blockNumber=12, blockHash='0x123', timestamp=0)
+
+    def verify(self, graph=(12,120), header_hash='0x123', header_time=120):
+        from fetch_borrow_position_pnl import verify_event_times
+        def block(n):
+            return dict(number=n,hash=header_hash,timestamp=header_time)
+        return verify_event_times([self.event], {('0xab',1):graph}, self.opening, self.closing, block)
+
+    def test_zero_and_absent_log_times_use_exact_matched_transaction_time(self):
+        for stamp in (0,None):
+            self.event['timestamp']=stamp
+            self.assertEqual(self.verify(),1)
+            self.assertEqual(self.event['timestamp'],120)
+
+    def test_real_log_time_is_not_silently_overwritten(self):
+        self.event['timestamp']=121
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_outside_or_conflicting_evidence_remains_fatal(self):
+        for kwargs in [dict(graph=(12,99)), dict(graph=(12,151)), dict(graph=(11,120)),
+                       dict(header_hash='0x456'), dict(header_time=121)]:
+            self.event['timestamp']=0
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.verify(**kwargs)

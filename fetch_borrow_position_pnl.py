@@ -78,6 +78,38 @@ def decode_event(log):
                 blockNumber=int(log['blockNumber'],16),blockHash=log['blockHash'],txHash=log['transactionHash'],txIndex=int(log['transactionIndex'],16),logIndex=int(log['logIndex'],16),topic0=topic)
 
 
+def verify_event_times(events, indexed, opening, closing, block):
+    """Match the pinned Graph transaction to each exact RPC log before replay."""
+    recovered = {}
+    count = 0
+    last_time = opening['timestamp']
+    for event in events:
+        number, stamp = indexed[(event['txHash'].lower(), event['logIndex'])]
+        if (number != event['blockNumber'] or not opening['number'] < number <= closing['number']
+                or not last_time <= stamp <= closing['timestamp']):
+            raise ValueError('Indexed event outside pinned chain order')
+        last_time = stamp
+        # Arbitrum nodes can return 0x0 for the optional blockTimestamp.
+        # Never substitute a block-time estimate or replace a conflicting time.
+        if event['timestamp'] in (None, 0):
+            if recovered.setdefault(number, (event['blockHash'], stamp)) != (event['blockHash'], stamp):
+                raise ValueError('Conflicting recovered activity block')
+            event['timestamp'] = stamp
+            count += 1
+        elif event['timestamp'] != stamp:
+            raise ValueError('Indexed event and RPC time disagree')
+    # Independently sample actual headers across the repaired interval. The
+    # collector also checks all event identities and both pinned boundaries.
+    numbers = sorted(recovered)
+    if numbers:
+        for i in sorted({0, len(numbers)//2, len(numbers)-1}):
+            number = numbers[i]
+            head = block(number)
+            if head['number'] != number or (head['hash'], head['timestamp']) != recovered[number]:
+                raise ValueError('Indexed event does not match the RPC block header')
+    return count
+
+
 def merge_logs(logs):
     unique={}
     for log in logs:
@@ -322,15 +354,20 @@ class Source:
         return {r['id']:r for r in all_rows},pages
 
     def event_ids(self,opening,closing):
-        result=set();counts={};pages={};liquidation_txs=set()
+        result={};counts={};pages={};liquidation_txs=set()
         for family in EVENT_FAMILIES:
             def fetch(cursor):
                 extra=' liquidationType' if family=='trades' else ''
-                q='{%s(first:1000,orderBy:id,orderDirection:asc,block:{number:%d},where:{id_gt:%s,transaction_:{blockNumber_gt:"%d",blockNumber_lte:"%d"}}){id logIndex transaction{id blockNumber}%s}}'%(family,closing['number'],json.dumps(cursor),opening['number'],closing['number'],extra)
+                q='{%s(first:1000,orderBy:id,orderDirection:asc,block:{number:%d},where:{id_gt:%s,transaction_:{blockNumber_gt:"%d",blockNumber_lte:"%d"}}){id logIndex transaction{id blockNumber timestamp}%s}}'%(family,closing['number'],json.dumps(cursor),opening['number'],closing['number'],extra)
                 return self.graph(q,closing['hash'])[family]
             rows,n=ordered_pages(fetch);counts[family]=len(rows);pages[family]=n
             liquidation_txs.update(r['transaction']['id'] for r in rows if r.get('liquidationType'))
-            result.update((r['transaction']['id'].lower(),int(r['logIndex'])) for r in rows)
+            for row in rows:
+                tx = row['transaction']
+                key = (tx['id'].lower(), int(row['logIndex']))
+                value = (int(tx['blockNumber']), int(tx['timestamp']))
+                if result.setdefault(key, value) != value:
+                    raise ValueError('Indexed event has conflicting block metadata')
         return result,counts,pages,liquidation_txs
 
     def log_range(self,pair):
@@ -758,11 +795,14 @@ def collect_chain(chain,cache,target,include_activity=False):
     print(chain,'boundary borrowers',len(opened),len(closed),flush=True)
     logs,ranges=source.logs(opening,closing)
     events=[decode_event(log) for log in logs if log['topics'][0].lower() in decoder.ALL_EVENTS]
-    graph_ids,family_counts,event_pages,liquidation_txs=source.event_ids(opening,closing)
+    indexed,family_counts,event_pages,liquidation_txs=source.event_ids(opening,closing)
+    graph_ids=set(indexed)
     raw_ids={(e['txHash'].lower(),e['logIndex']) for e in events}
     if graph_ids!=raw_ids:
         extra_graph=graph_ids-raw_ids;extra_rpc=raw_ids-graph_ids
         raise ValueError('Graph/RPC event identity mismatch '+str({'graphOnly':len(extra_graph),'rpcOnly':len(extra_rpc),'exampleGraph':list(extra_graph)[:2],'exampleRpc':list(extra_rpc)[:2]}))
+    recovered = verify_event_times(events, indexed, opening, closing, source.block)
+    print(chain, 'verified event times', len(events), 'from indexed transactions', recovered, flush=True)
     contexts=operation_context(logs);by_account=defaultdict(list)
     for e in events:
         for owner,num in {(l['owner'],l['account']) for l in e['legs']}:
