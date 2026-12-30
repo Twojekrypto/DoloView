@@ -1758,7 +1758,7 @@ def _reward_claim_events_have_transaction_evidence(data):
     )
 
 
-DOLO_LIQUIDITY_POOLS = {
+LEGACY_DOLO_LIQUIDITY_POOLS = {
     ("ethereum", "uniswap-v4", "0x2d97d14362ae5a19a15adb230cf8840ee7e133bf942fd8efd754ae4d078727ea"),
     ("ethereum", "uniswap-v3", "0x003896387666c5c11458eeb3f927b72a11b19783"),
     ("ethereum", "uniswap-v4", "0x6f6f24b5a1cd819382379eb032466b8bac7ea0697cfcf31b7350b55ff4f1c472"),
@@ -1768,6 +1768,11 @@ DOLO_LIQUIDITY_POOLS = {
     ("berachain", "bulla-v3", "0x8991017b74f9f8070bff5b322802dd26e05e0cc7"),
     ("berachain", "kodiak-v3", "0x8194ed4d6701b7a1b40e48431de37047f0248b0b"),
     ("berachain", "brownfi-v3", "0x16b3a5e95db753fe5195244fa208301e38beae2a"),
+}
+DOLO_LIQUIDITY_POOLS = LEGACY_DOLO_LIQUIDITY_POOLS | {
+    ("arbitrum", "uniswap-v3", "0x40da0be585bc31c8a72b60463b91a271f9f4f351"),
+    ("berachain", "kodiak-v3", "0x19dd581e9d1bc7c4f24c8f402f2a8b6d3d7016fc"),
+    ("berachain", "kodiak-v3", "0x7e9f37bbe81d3e17ff61ac67f7f2e7aac8b5c453"),
 }
 DOLO_LIQUIDITY_QUALITIES = {"verified", "partial", "stale", "unavailable"}
 DOLO_LIQUIDITY_POSITION_STATUSES = {"active", "custodied_unresolved"}
@@ -1876,7 +1881,7 @@ def _dolo_liquidity_pool_coverage_valid(pool, active):
     )
 
 
-def _dolo_liquidity_valid(data):
+def _dolo_liquidity_valid(data, *, allow_legacy=False):
     """Fail closed when the LP artifact cannot prove identity and reconciliation."""
     if not isinstance(data, dict) or data.get("schemaVersion") != 1:
         return False
@@ -1940,7 +1945,7 @@ def _dolo_liquidity_valid(data):
         pool_identities.add(identity)
         pool_ids.add(identifier)
         pool_by_id[identifier] = pool
-    if pool_identities != DOLO_LIQUIDITY_POOLS:
+    if pool_identities != DOLO_LIQUIDITY_POOLS and not (allow_legacy and pool_identities == LEGACY_DOLO_LIQUIDITY_POOLS):
         return False
 
     source_keys = set()

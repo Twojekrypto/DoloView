@@ -2787,7 +2787,7 @@ class LiveAdapterOrchestrationTests(unittest.TestCase):
             patch.object(liquidity, "_routescan_logs", return_value=[canonical, noncanonical]),
             patch.object(liquidity, "decode_v4_pool_manager_log", side_effect=lambda row: row),
             patch.object(liquidity, "_batch_eth_call_args", side_effect=batch_calls),
-            patch.object(liquidity, "_eth_call_args", return_value=(1 << 96, 0, 0, 0)),
+            patch.object(liquidity, "_eth_call_args", side_effect=[(1 << 96, 0, 0, 0), (3000,)]),
             patch.object(liquidity, "_eth_call", return_value=(18,)),
             patch.object(liquidity, "_contract_owners", return_value=set()),
             patch.object(
@@ -2851,7 +2851,7 @@ class LiveAdapterOrchestrationTests(unittest.TestCase):
                     "quoteToken": {"address": usd1},
                 },
             ),
-            patch.object(liquidity, "_eth_call_args", return_value=(1 << 96, 0, 0, 0)),
+            patch.object(liquidity, "_eth_call_args", side_effect=[(1 << 96, 0, 0, 0), (2000,)]),
             patch.object(liquidity, "_eth_call", return_value=(18,)),
             patch.object(liquidity, "_contract_owners", return_value=set()),
             patch.object(
@@ -2918,7 +2918,7 @@ class LiveAdapterOrchestrationTests(unittest.TestCase):
                 "_dexscreener_pair",
                 side_effect=AssertionError("inactive on-chain pool must not require Dexscreener"),
             ),
-            patch.object(liquidity, "_eth_call_args", return_value=(1 << 96, 0, 0, 0)),
+            patch.object(liquidity, "_eth_call_args", side_effect=[(1 << 96, 0, 0, 0), (0,)]),
             patch.object(liquidity, "_eth_call", return_value=(18,)),
             patch.object(liquidity, "_contract_owners", return_value=set()),
             patch.object(
@@ -3091,7 +3091,7 @@ class LiveAdapterOrchestrationTests(unittest.TestCase):
             ) as logs,
             patch.object(liquidity, "decode_v4_pool_manager_log", side_effect=lambda row: row),
             patch.object(liquidity, "_batch_eth_call_args", side_effect=batch_calls),
-            patch.object(liquidity, "_eth_call_args", return_value=(1 << 96, 0, 0, 0)),
+            patch.object(liquidity, "_eth_call_args", side_effect=[(1 << 96, 0, 0, 0), (2500,)]),
             patch.object(liquidity, "_eth_call", return_value=(18,)),
             patch.object(liquidity, "_contract_owners", return_value=set()),
             patch.object(

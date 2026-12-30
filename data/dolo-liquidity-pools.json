@@ -5,7 +5,8 @@
     "decimals": 18,
     "addresses": {
       "ethereum": "0x0f81001ef0a83ecce5ccebf63eb302c70a39a654",
-      "berachain": "0x0f81001ef0a83ecce5ccebf63eb302c70a39a654"
+      "berachain": "0x0f81001ef0a83ecce5ccebf63eb302c70a39a654",
+      "arbitrum": "0x0f81001ef0a83ecce5ccebf63eb302c70a39a654"
     }
   },
   "display": {
@@ -60,6 +61,20 @@
         "kodiakIslandRouter": "0x679a7c63fc83b6a4d9c1f931891d705483d4791f",
         "kodiakFarmFactory": "0xaeaa563d9110f833fa3fb1ff9a35dfba11b0c9cf"
       }
+    },
+    "arbitrum": {
+      "chainId": 42161,
+      "name": "Arbitrum",
+      "discoveryStartBlock": 533704263,
+      "logChunkSize": 10000,
+      "explorerBaseUrl": "https://arbiscan.io",
+      "dexscreenerChain": "arbitrum",
+      "adapters": {
+        "uniswap-v3": {
+          "factory": "0x1f98431c8ad98523631ae4a59f267346ea31f984",
+          "positionManager": "0xc36442b4a4522e871399cd717abdd847ab11fe88"
+        }
+      }
     }
   },
   "pools": [
@@ -73,7 +88,9 @@
       "version": "v4",
       "primary": true,
       "priority": 1,
-      "sourceUrl": "https://dexscreener.com/ethereum/0x2d97d14362ae5a19a15adb230cf8840ee7e133bf942fd8efd754ae4d078727ea"
+      "sourceUrl": "https://dexscreener.com/ethereum/0x2d97d14362ae5a19a15adb230cf8840ee7e133bf942fd8efd754ae4d078727ea",
+      "checkActiveLiquidity": true,
+      "requireMarketPrice": true
     },
     {
       "chainKey": "ethereum",
@@ -85,7 +102,8 @@
       "version": "v3",
       "primary": true,
       "priority": 2,
-      "sourceUrl": "https://dexscreener.com/ethereum/0x003896387666c5c11458eeb3f927b72a11b19783"
+      "sourceUrl": "https://dexscreener.com/ethereum/0x003896387666c5c11458eeb3f927b72a11b19783",
+      "checkActiveLiquidity": true
     },
     {
       "chainKey": "ethereum",
@@ -193,6 +211,45 @@
         "token1": "0xfcbd14dc51f0a4d49d5e53c2e0950e0bc26d0dce",
         "token1Symbol": "BUSD"
       }
+    },
+    {
+      "chainKey": "arbitrum",
+      "adapter": "uniswap-v3",
+      "identifier": "0x40da0be585bc31c8a72b60463b91a271f9f4f351",
+      "identifierType": "contract",
+      "pair": "DOLO/USDC",
+      "dex": "Uniswap",
+      "version": "v3",
+      "primary": true,
+      "priority": 13,
+      "sourceUrl": "https://dexscreener.com/arbitrum/0x40da0be585bc31c8a72b60463b91a271f9f4f351",
+      "checkActiveLiquidity": true
+    },
+    {
+      "chainKey": "berachain",
+      "adapter": "kodiak-v3",
+      "identifier": "0x19dd581e9d1bc7c4f24c8f402f2a8b6d3d7016fc",
+      "identifierType": "contract",
+      "pair": "DOLO/USDC.e",
+      "dex": "Kodiak",
+      "version": "v3",
+      "primary": true,
+      "priority": 14,
+      "sourceUrl": "https://dexscreener.com/berachain/0x19dd581e9d1bc7c4f24c8f402f2a8b6d3d7016fc",
+      "checkActiveLiquidity": true
+    },
+    {
+      "chainKey": "berachain",
+      "adapter": "kodiak-v3",
+      "identifier": "0x7e9f37bbe81d3e17ff61ac67f7f2e7aac8b5c453",
+      "identifierType": "contract",
+      "pair": "DOLO/USD₮0",
+      "dex": "Kodiak",
+      "version": "v3",
+      "primary": false,
+      "priority": 15,
+      "sourceUrl": "https://dexscreener.com/berachain/0x7e9f37bbe81d3e17ff61ac67f7f2e7aac8b5c453",
+      "checkActiveLiquidity": true
     }
   ]
 }

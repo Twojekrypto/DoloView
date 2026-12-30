@@ -457,7 +457,7 @@ class ModeTests(unittest.TestCase):
 
 
 def workflow_run_block(filename, step_name):
-    text = (ROOT / ".github/workflows" / filename).read_text()
+    text = (ROOT / ".github/workflow-reference" / filename).read_text()
     marker = f"      - name: {step_name}\n"
     if marker not in text:
         raise AssertionError(f"Missing workflow integration step: {step_name}")
@@ -489,7 +489,7 @@ class WorkflowModeTests(unittest.TestCase):
 
     def test_required_storage_check_runs_for_unrelated_pull_requests_and_source_pushes(self):
         # A required workflow skipped by path filters leaves unrelated PRs pending.
-        workflow = (ROOT / ".github/workflows/lp-storage-checks.yml").read_text()
+        workflow = (ROOT / ".github/workflow-reference/lp-storage-checks.yml").read_text()
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         for event in ("pull_request", "push"):
             block = re.split(r"\n(?=  \S)", triggers.split(f"  {event}:\n", 1)[1], maxsplit=1)[0]

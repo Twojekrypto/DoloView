@@ -59,6 +59,10 @@ if __name__ == '__main__':
         if body is None:
             raise ValueError('No published liquidity baseline is available')
         validate_payload(body, 'resume')
+        assets = previous_file('assets_live.json')
+        if not assets:
+            raise ValueError('Missing LP asset price feed')
+        Path('assets_live.json').write_bytes(assets)
         price = previous_file('dolo_price.json')
         quote = Path('dolo_price.json')
         if price is not None:

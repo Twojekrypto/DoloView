@@ -51,7 +51,7 @@ def validate_payload(body, purpose):
     # Reuse every LP contract without validate_file's missing-file skip or output.
     # Only explicit historical operations omit freshness/current-publication gates.
     from lp_publication import source_refresh_failed
-    from validate_data import RULES
+    from validate_data import RULES, _dolo_liquidity_valid
     if purpose not in ("current", "resume", "rollback"):
         raise StorageError("Invalid validation purpose")
     rules = RULES["dolo-liquidity.json"]
@@ -62,7 +62,10 @@ def validate_payload(body, purpose):
         for name, check in rules["checks"]:
             if purpose != "current" and name == "generatedAt must be fresh":
                 continue
-            valid = valid and check(data)
+            if purpose != "current" and check is _dolo_liquidity_valid:
+                valid = valid and check(data, allow_legacy=True)
+            else:
+                valid = valid and check(data)
         if not valid:
             raise ValueError()
         if purpose == "current" and any(source_refresh_failed(source) for source in data["sources"]):

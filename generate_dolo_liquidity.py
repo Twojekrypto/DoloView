@@ -46,6 +46,8 @@ from safe_wallets import SAFE_SINGLETON_ADDRS
 
 Q96 = 1 << 96
 DOLO_ADDRESS = "0x0f81001ef0a83ecce5ccebf63eb302c70a39a654"
+LP_CHAIN_IDS = {"ethereum": 1, "berachain": 80094, "arbitrum": 42161}
+LP_CHAIN_KEYS = {v: k for k, v in LP_CHAIN_IDS.items()}
 SUPPORTED_ADAPTERS = {
     "uniswap-v3",
     "uniswap-v4",
@@ -3611,7 +3613,7 @@ def _explorer_logs(
     ) -> dict[str, Any] | None:
         if not isinstance(raw, dict):
             raise ValueError("incomplete Routescan log must be an object")
-        chain_key = {1: "ethereum", 80094: "berachain"}.get(chain_id)
+        chain_key = LP_CHAIN_KEYS.get(chain_id)
         if chain_key is None:
             raise ValueError(f"unsupported Routescan chain {chain_id}")
         tx_hash = str(raw.get("transactionHash") or "").lower()
@@ -3742,7 +3744,7 @@ def _explorer_logs(
                 }
             )
             if tx_hashes:
-                chain_key = {1: "ethereum", 80094: "berachain"}.get(chain_id)
+                chain_key = LP_CHAIN_KEYS.get(chain_id)
                 if chain_key is None:
                     raise ValueError(f"unsupported Routescan chain {chain_id}")
                 receipt_payloads = [
@@ -3834,7 +3836,7 @@ def _routescan_logs(
     include_timestamps: bool = True,
 ) -> list[dict[str, Any]]:
     """Checkpoint complete filtered chunks; failed explorer chunks use public RPC."""
-    chain_key = {1: "ethereum", 80094: "berachain"}.get(chain_id)
+    chain_key = LP_CHAIN_KEYS.get(chain_id)
     if chain_key is None:
         raise ValueError(f"unsupported LP log chain {chain_id}")
     topics: list[Any] = [str(topic0).lower()]
@@ -4514,7 +4516,7 @@ def _receipt_logs_for_transactions(
     chain_key: str,
     transaction_timestamps: dict[str, int],
 ) -> list[dict[str, Any]]:
-    chain_id = {"ethereum": 1, "berachain": 80094}.get(chain_key)
+    chain_id = LP_CHAIN_IDS.get(chain_key)
     if chain_id is None:
         raise ValueError(f"unsupported receipt chain {chain_key}")
     url = f"https://api.routescan.io/v2/network/mainnet/evm/{chain_id}/etherscan/api"
@@ -4623,6 +4625,61 @@ def _receipt_logs_for_transactions(
     return dedupe_logs(chain_key, logs)
 
 
+def _verify_v3_active(pool, state, positions):
+    """The sum of in-range NFTs must match the pinned pool, including tick boundaries."""
+    if not pool.get("checkActiveLiquidity"):
+        return
+    tick = state["currentTick"]
+    calculated = sum(
+        p["liquidity"] for p in positions.values()
+        if p["tickLower"] <= tick < p["tickUpper"]
+    )
+    onchain, = _eth_call(pool["chainKey"], pool["identifier"], "liquidity()", ["uint128"])
+    if calculated != onchain:
+        raise RuntimeError(f"V3 active liquidity mismatch for {pool['identifier']}")
+
+
+def _asset_prices(path, now):
+    """Index the existing fresh public market feed by chain AND contract."""
+    if not path.is_file():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+    stamp = datetime.fromisoformat(raw["generatedAt"].replace("Z", "+00:00"))
+    if not -60 <= (now - stamp).total_seconds() <= 4 * 3600:
+        return {}
+    prices = {}
+    for item in raw["rows"]:
+        key = (item.get("chain"), str(item.get("addr") or "").lower())
+        if not ADDRESS_RE.fullmatch(key[1]) or not item.get("price"):
+            continue
+        price = _finite_decimal(item["price"], "market price", allow_zero=False)
+        if key in prices and prices[key][0] != price:
+            raise ValueError(f"Conflicting market prices for {key}")
+        prices[key] = (price, raw["generatedAt"])
+    return prices
+
+
+def _apply_pool_prices(pool, result, prices, dolo_price):
+    """Price actual LP token balances independently of a DEX's pool-wide TVL."""
+    currencies = {str(result.get(k) or "").lower() for k in ("token0", "token1")}
+    if DOLO_ADDRESS in currencies and len(currencies) == 2:
+        paired = (currencies - {DOLO_ADDRESS}).pop()
+        if pool.get("pairedToken") and paired != pool["pairedToken"]:
+            raise ValueError("Pool quote token differs from on-chain currencies")
+        pool["pairedToken"] = paired
+        pool.setdefault("pairedSymbol", pool["pair"].split("/", 1)[1])
+    else:
+        paired = pool.get("pairedToken")
+    quote = prices.get((pool["chainKey"], paired))
+    if quote:
+        price, stamp = quote
+        pool.update(doloPriceUsd=float(dolo_price), pairedPriceUsd=float(price),
+                    priceStatus="verified", pairedPriceSource="assets_live", pairedPriceAsOf=stamp)
+    if pool.get("requireMarketPrice") and result["activePositions"] and not quote:
+        raise ValueError(f"Missing current independent quote for {pool['pair']}")
+    return pool if pool.get("pairedPriceUsd") is not None else None
+
+
 def _build_kodiak_v3_live_source(
     registry: dict[str, Any], pool: dict[str, Any], latest_block: int
 ) -> dict[str, Any]:
@@ -4651,6 +4708,7 @@ def _build_kodiak_v3_live_source(
         except Exception as exc:
             unresolved.append({"tokenId": token_id, "reason": sanitize_error(exc)})
     state = _v3_pool_state(chain_key, pool["identifier"], "kodiak-v3")
+    _verify_v3_active(pool, state, latest_positions)
     result = build_v3_rows(
         pool,
         [],
@@ -4834,6 +4892,7 @@ def _build_uniswap_v3_live_source(
     mapped = map_v3_events_to_pools(npm_logs, snapshots, {pool["identifier"]}, DOLO_ADDRESS)
     unresolved.extend(mapped["unresolved"])
     state = _v3_pool_state(chain_key, pool["identifier"], "uniswap-v3")
+    _verify_v3_active(pool, state, latest_positions)
     contract_addresses = _contract_owners(chain_key, owners)
     replay_events = (
         []
@@ -5306,6 +5365,21 @@ def _build_uniswap_v4_live_source(
         input_types=["bytes32"],
         args=[bytes.fromhex(pool["identifier"][2:])],
     )
+    if pool.get("checkActiveLiquidity"):
+        onchain, = _eth_call_args(
+            chain_key, config["stateView"], "getLiquidity(bytes32)", ["uint128"],
+            input_types=["bytes32"], args=[bytes.fromhex(pool["identifier"][2:])],
+        )
+        active_liquidity = sum(
+            p["liquidity"] for p in latest_positions.values()
+            if p["tickLower"] <= slot0[1] < p["tickUpper"]
+        )
+        active_liquidity += sum(
+            change["liquidityDelta"] for change in noncanonical_modifications
+            if change["tickLower"] <= slot0[1] < change["tickUpper"]
+        )
+        if active_liquidity != onchain:
+            raise RuntimeError(f"V4 active liquidity mismatch for {pool['identifier']}")
     decimals0 = 18 if currency0 == ZERO_ADDRESS else int(
         _eth_call(chain_key, currency0, "decimals()", ["uint8"])[0]
     )
@@ -5472,7 +5546,7 @@ def generate_artifact(
     dolo_price = _load_dolo_price(price_path)
     latest_by_chain = {chain_key: _latest_block(chain_key) for chain_key in registry["chains"]}
     pool_rows = []
-    metadata_by_pool = {}
+    prices = _asset_prices(Path(price_path).with_name("assets_live.json"), datetime.now(timezone.utc))
     session = requests.Session()
     for pool in registry["pools"]:
         row = {
@@ -5486,7 +5560,6 @@ def generate_artifact(
         try:
             pair = _dexscreener_pair(pool, session=session)
             metadata = derive_dexscreener_pool_metadata(pool, pair, dolo_price)
-            metadata_by_pool[pool["identifier"]] = {"pair": pair, **metadata}
             row.update(metadata)
             row["liquidityStatus"] = "verified"
             base = pair["baseToken"]
@@ -5529,7 +5602,7 @@ def generate_artifact(
                 result = built["poolResults"][pool["identifier"]]
                 matching_pool = next(row for row in pool_rows if row["identifier"] == pool["identifier"])
                 matching_pool["quality"] = "verified" if result["sourceStatus"] == "complete" else "partial"
-                metadata = metadata_by_pool.get(pool["identifier"])
+                metadata = _apply_pool_prices(matching_pool, result, prices, dolo_price)
                 paired = matching_pool.get("pairedToken")
                 paired_decimals = 18
                 if paired and paired != ZERO_ADDRESS:
