@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def workflow_scripts():
-    lines = (ROOT / ".github/workflows/update-liquidation-risk.yml").read_text().splitlines()
+    lines = (ROOT / ".github/workflow-reference/update-liquidation-risk.yml").read_text().splitlines()
     scripts = []
     for index, line in enumerate(lines):
         if not line.startswith("        run: "):
@@ -31,7 +31,7 @@ def workflow_scripts():
 
 class BorrowEarningsWorkflowTests(unittest.TestCase):
     def test_sparse_checkout_retains_pipeline_imports_and_fallback_snapshots(self):
-        workflow = (ROOT / ".github/workflows/update-liquidation-risk.yml").read_text().splitlines()
+        workflow = (ROOT / ".github/workflow-reference/update-liquidation-risk.yml").read_text().splitlines()
         patterns = []
         for index, line in enumerate(workflow):
             if line.strip() != "sparse-checkout: |":
@@ -57,7 +57,8 @@ class BorrowEarningsWorkflowTests(unittest.TestCase):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if relative in required:
-                    shutil.copyfile(ROOT / relative, target)
+                    fixture = relative.replace(".github/workflows/", ".github/workflow-reference/")
+                    shutil.copyfile(ROOT / fixture, target)
                 else:
                     target.write_text("{}")
             for command in (["git", "init", "-q"], ["git", "add", "."],

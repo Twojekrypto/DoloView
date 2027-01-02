@@ -1,6 +1,6 @@
 """Publish the public Earn dashboard files from a verified private generation."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
@@ -18,6 +18,24 @@ SHARDS = 'earn-verified-ledger-shards'
 SNAPS = 'earn-snapshots'
 FIRST = '2026-11-25'
 CHAINS = {'ethereum', 'arbitrum', 'berachain'}
+MAX_AGE = timedelta(hours=4)
+
+
+def snapshot_day(index, now):
+    # The private scan and the public projection can straddle midnight UTC.
+    # Never fall back to an older complete date if the latest one is incomplete.
+    day = max(index['dates'])
+    if (not (now - MAX_AGE).date().isoformat() <= day <= now.date().isoformat()
+            or not CHAINS.issubset(index['chains'].get(day, []))):
+        raise ValueError('Missing fresh Earn snapshot for an active chain')
+    return day
+
+
+def check_capture_time(day, timestamp, now):
+    captured = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+    if (captured.tzinfo is None or captured.astimezone(timezone.utc).date().isoformat() != day
+            or not timedelta(0) <= now - captured <= MAX_AGE):
+        raise ValueError('Earn snapshot timestamp is stale, in the future or inconsistent with its day')
 
 
 def groups_to_read(name):
@@ -48,12 +66,14 @@ def bundle(paths, root):
     return bytes(body), entries
 
 
-def validate_generation(today, read):
+def validate_generation(today, read, *, now=None):
+    now = now or datetime.now(timezone.utc)
     index = read(SNAPS+'/manifest.json')
     daily = read(f'{SNAPS}/{today}.json')
     ledger = read(SHARDS+'/manifest.json')
     freshness = read('earn-freshness/status.json')
-    if not CHAINS.issubset(index['chains'].get(today, [])) or daily['date'] != today:
+    check_capture_time(today, daily['timestamp'], now)
+    if snapshot_day(index, now) != today or daily['date'] != today:
         raise ValueError('Public Earn snapshot date is out of sync')
     for chain in sorted(CHAINS):
         meta = ledger['chains'][chain]
@@ -130,7 +150,7 @@ def publish():
     response = store.request('GET', '/web/state', optional=True)
     tag = response.headers['ETag'] if response is not None else None
     prior = response.json() if response is not None else {'files': {}, 'groups': {}}
-    today = datetime.now(timezone.utc).date().isoformat()
+
     def prepare(pair):
         name, item = pair
         group = hashlib.sha256(name.encode()).hexdigest()
@@ -157,32 +177,10 @@ def publish():
             if daily:
                 return daily_groups(root, paths, today, prior)
             body, entries = bundle(paths, root)
-            if name == SNAPS + '/index':
-                snap = json.loads((root/'data'/SNAPS/'manifest.json').read_bytes())
-                if not CHAINS.issubset(snap['chains'].get(today, [])):
-                    raise ValueError('Missing current snapshot for an active chain')
         return [write_bundle(name, group, previous, item['contentSha256'], body, entries)]
 
     result = {'source': source_etag, 'files': {}, 'groups': {}}
-    candidates = [(name, item) for name, item in source['chunks'].items() if groups_to_read(name)]
-    result['closedMonths'] = {name: item['contentSha256'] for name, item in candidates
-                              if re.fullmatch(r'earn-snapshots/\d{4}-\d{2}', name)
-                              and name.split('/')[1] < today[:7]}
-    total = 0
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        for batch in pool.map(prepare, candidates):
-            for group, meta, entries, size in batch:
-                if group in result['groups'] or result['files'].keys() & entries.keys():
-                    raise ValueError('Duplicate public group or day')
-                result['groups'][group] = meta
-                result['files'].update(entries)
-                total += size
-    required = {f'/data/{SNAPS}/{today}.json',f'/data/{SNAPS}/manifest.json',
-                f'/data/{SHARDS}/manifest.json','/data/earn-freshness/status.json'}
-    if not required.issubset(result['files']):
-        raise ValueError('Public data are incomplete or out of date')
-    if not set(prior['files']).issubset(result['files']):
-        raise ValueError('Previously published files would disappear')
+
     def read_candidate(path):
         group, offset, length = result['files']['/data/' + path]
         meta = result['groups'][group]
@@ -190,6 +188,35 @@ def publish():
         if response.headers['ETag'].strip('"') != meta['etag']:
             raise ValueError('Staged Earn data changed during verification')
         return json.loads(gzip.decompress(response.content[offset:offset + length]))
+
+    def include(batch):
+        size_written = 0
+        for group, meta, entries, size in batch:
+            if group in result['groups'] or result['files'].keys() & entries.keys():
+                raise ValueError('Duplicate public group or day')
+            result['groups'][group] = meta
+            result['files'].update(entries)
+            size_written += size
+        return size_written
+
+    # Read the verified index first, even when its bundle was reused unchanged.
+    index_name = SNAPS + '/index'
+    total = include(prepare((index_name, source['chunks'][index_name])))
+    today = snapshot_day(read_candidate(SNAPS + '/manifest.json'), datetime.now(timezone.utc))
+    candidates = [(name, item) for name, item in source['chunks'].items()
+                  if name != index_name and groups_to_read(name)]
+    result['closedMonths'] = {name: item['contentSha256'] for name, item in candidates
+                              if re.fullmatch(r'earn-snapshots/\d{4}-\d{2}', name)
+                              and name.split('/')[1] < today[:7]}
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for batch in pool.map(prepare, candidates):
+            total += include(batch)
+    required = {f'/data/{SNAPS}/{today}.json',f'/data/{SNAPS}/manifest.json',
+                f'/data/{SHARDS}/manifest.json','/data/earn-freshness/status.json'}
+    if not required.issubset(result['files']):
+        raise ValueError('Public data are incomplete or out of date')
+    if not set(prior['files']).issubset(result['files']):
+        raise ValueError('Previously published files would disappear')
 
     if result != prior:
         validate_generation(today, read_candidate)

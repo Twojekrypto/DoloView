@@ -11,6 +11,7 @@ Usage:
 """
 
 import json
+from http.client import IncompleteRead
 import os
 import random
 import sys
@@ -458,7 +459,7 @@ def graphql_request(url, query, variables=None, retries=3):
                 if any(value is None for value in result["data"].values()):
                     raise RuntimeError("GraphQL response has a null query result")
                 return result["data"]
-        except (urllib.error.URLError, SubgraphStoreUnavailable) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead, SubgraphStoreUnavailable) as e:
             print(f"  ⚠️  Request failed (attempt {attempt+1}/{retries}): {e}")
             if attempt == retries - 1:
                 raise SubgraphUnavailable(f"GraphQL request failed after {retries} attempts") from e

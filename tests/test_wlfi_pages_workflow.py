@@ -6,7 +6,7 @@ import unittest
 
 class WlfiPagesWorkflowTests(unittest.TestCase):
     def test_completed_wlfi_workflow_triggers_pages_with_success_guard(self):
-        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/pages.yml').read_text()
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflow-reference/pages.yml').read_text()
         trigger = re.search(r'  workflow_run:\n    workflows:\n(.*?)    types:\n(.*?)(?=\n\S)', workflow, re.S)
         self.assertIsNotNone(trigger, 'Pages must listen for bot data workflow completion')
         names = re.findall(r'^      - (.+)$', trigger.group(1), re.M)

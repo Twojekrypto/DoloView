@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class PagesFreshnessBackstopTests(unittest.TestCase):
     def setUp(self):
-        self.workflow = (ROOT / '.github/workflows/pages.yml').read_text()
+        self.workflow = (ROOT / '.github/workflow-reference/pages.yml').read_text()
         self.build, self.deploy = self.workflow.split('  deploy:\n', 1)
 
     def test_successful_pages_publication_directly_backstops_an_overdue_guard(self):

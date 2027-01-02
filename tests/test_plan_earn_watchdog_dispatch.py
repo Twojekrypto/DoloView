@@ -38,7 +38,7 @@ class EarnWatchdogDispatchPlanTest(unittest.TestCase):
                 self.assertEqual(expected, chains)
 
     def test_monitor_inline_detector_blocks_nonterminal_matching_runs(self):
-        source = (ROOT / ".github/workflows/monitor-earn-freshness.yml").read_text(encoding="utf-8")
+        source = (ROOT / ".github/workflow-reference/monitor-earn-freshness.yml").read_text(encoding="utf-8")
         inline = source.split('active="$(python3 - "$workflow" "${chain:-}" <<\'PY\'\n', 1)[1]
         inline = textwrap.dedent(inline.split("\n          PY\n", 1)[0])
         for status, label, expected in (

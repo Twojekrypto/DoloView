@@ -81,8 +81,8 @@ class TableAuditRemediationContractsTest(unittest.TestCase):
             r"#positions-table tbody td,\s*body\.route-liquidation #liquidation-history-table tbody td \{[^}]*font-weight: 500",
         )
 
-    def test_cex_summary_workflow_reads_nested_report_schema(self):
-        workflow = source(".github/workflows/audit-dolo-cex-labels.yml")
+    def test_archived_cex_summary_workflow_reads_nested_report_schema(self):
+        workflow = source(".github/workflow-reference/audit-dolo-cex-labels.yml")
         self.assertIn('api = full.get("api") or {}', workflow)
         self.assertIn('"apiStatus": api.get("status")', workflow)
         self.assertIn('api.get("confirmedCexSuggestions", [])[:20]', workflow)

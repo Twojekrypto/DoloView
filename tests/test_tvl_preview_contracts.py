@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TVL_PREVIEW = ROOT / "tvl-preview.html"
 TVL_ROUTE = ROOT / "tvl" / "index.html"
-TVL_WORKFLOW = ROOT / ".github" / "workflows" / "update-tvl-data.yml"
+TVL_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-tvl-data.yml"
 
 
 def run_tvl_js_probe(probe):

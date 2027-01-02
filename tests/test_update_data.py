@@ -324,8 +324,8 @@ class TestRpcEndpoints(unittest.TestCase):
         self.assertGreaterEqual(len(update_data.RPC_URLS), 3)
 
     def test_update_workflow_runs_after_flows_and_reconciles_same_snapshot(self):
-        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "update-data.yml").read_text()
-        flows_workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "update-vedolo-flows.yml").read_text()
+        workflow = (Path(__file__).parents[1] / ".github" / "workflow-reference" / "update-data.yml").read_text()
+        flows_workflow = (Path(__file__).parents[1] / ".github" / "workflow-reference" / "update-vedolo-flows.yml").read_text()
 
         cache_position = workflow.index("path: vedolo_vote_power_history_state.json")
         update_position = workflow.index("run: python update_data.py")
@@ -353,7 +353,7 @@ class TestRpcEndpoints(unittest.TestCase):
         self.assertIn("group: vedolo-data-pipeline", flows_workflow)
 
     def test_update_workflow_saves_vedolo_history_state_after_a_failed_generation(self):
-        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "update-data.yml").read_text()
+        workflow = (Path(__file__).parents[1] / ".github" / "workflow-reference" / "update-data.yml").read_text()
 
         restore_position = workflow.index("uses: actions/cache/restore@v5")
         generator_position = workflow.index(
@@ -368,7 +368,7 @@ class TestRpcEndpoints(unittest.TestCase):
         self.assertIn("uses: actions/cache/save@v5", save_block)
 
     def test_update_workflow_saves_locked_progress_even_after_validation_failure(self):
-        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "update-data.yml").read_text()
+        workflow = (Path(__file__).parents[1] / ".github" / "workflow-reference" / "update-data.yml").read_text()
         restore = workflow.split("- name: Restore locked DOLO cache", 1)[1].split("- name:", 1)[0]
         self.assertIn("uses: actions/cache/restore@v5", restore)
         save = workflow.split("- name: Save locked DOLO cache progress", 1)[1].split("- name:", 1)[0]

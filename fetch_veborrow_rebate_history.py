@@ -17,9 +17,10 @@ from eth_hash.auto import keccak
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from scripts.rebate_metadata import METADATA_URL, fetch_metadata
+
 REPO = 'dolomite-exchange/liquidity-mining-data'
 RAW = 'https://raw.githubusercontent.com/' + REPO
-METADATA_URL = 'https://api.dolomite.io/liquidity-mining/ve-dolo-rebate/metadata'
 OUTPUT = Path(__file__).resolve().parent / 'veborrow_rebate_history.json'
 CHAINS = {'80094': 'Berachain', '42161': 'Arbitrum'}
 WEEK = 7 * 86400
@@ -82,6 +83,8 @@ def uint(value):
     return int(value)
 
 def read_json(url, *, optional=False):
+    if url == METADATA_URL:
+        return fetch_metadata()
     headers = {'User-Agent': 'Dolomite-dashboard-rebate-history', 'Accept': 'application/json'}
     if url.startswith('https://api.github.com/') and os.environ.get('GH_TOKEN'):
         headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']

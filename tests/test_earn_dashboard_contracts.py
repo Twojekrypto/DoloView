@@ -14,21 +14,21 @@ DASHBOARD_CORE = ROOT / "dashboard-core.html"
 DASHBOARD_CORE_CSS = ROOT / "dashboard-core.css"
 DASHBOARD_CORE_JS = ROOT / "dashboard-core.js"
 ASSETS_LIVE_BUILDER = ROOT / "scripts" / "build_assets_live.mjs"
-ASSETS_LIVE_WORKFLOW = ROOT / ".github" / "workflows" / "update-assets-live.yml"
-PAGES_WORKFLOW = ROOT / ".github" / "workflows" / "pages.yml"
-SECRET_GUARD_WORKFLOW = ROOT / ".github" / "workflows" / "secret-guard.yml"
-ETHEREUM_CANONICAL_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-ethereum-canonical-history.yml"
-ARBITRUM_CANONICAL_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-arbitrum-canonical-history.yml"
-BERACHAIN_CANONICAL_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-berachain-canonical-history.yml"
-SECONDARY_CANONICAL_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-secondary-canonical-history.yml"
-BERACHAIN_NETFLOW_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-berachain-netflow.yml"
-BERACHAIN_BORROW_ROUTE_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-berachain-borrow-route-history.yml"
-EARN_FRESHNESS_WORKFLOW = ROOT / ".github" / "workflows" / "monitor-earn-freshness.yml"
-EARN_COVERAGE_BACKFILL_WORKFLOW = ROOT / ".github" / "workflows" / "backfill-earn-canonical-coverage.yml"
-EARN_STRICT_REPAIR_WORKFLOW = ROOT / ".github" / "workflows" / "repair-earn-strict-verification.yml"
+ASSETS_LIVE_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-assets-live.yml"
+PAGES_WORKFLOW = ROOT / ".github" / "workflow-reference" / "pages.yml"
+SECRET_GUARD_WORKFLOW = ROOT / ".github" / "workflow-reference" / "secret-guard.yml"
+ETHEREUM_CANONICAL_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-ethereum-canonical-history.yml"
+ARBITRUM_CANONICAL_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-arbitrum-canonical-history.yml"
+BERACHAIN_CANONICAL_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-berachain-canonical-history.yml"
+SECONDARY_CANONICAL_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-secondary-canonical-history.yml"
+BERACHAIN_NETFLOW_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-berachain-netflow.yml"
+BERACHAIN_BORROW_ROUTE_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-berachain-borrow-route-history.yml"
+EARN_FRESHNESS_WORKFLOW = ROOT / ".github" / "workflow-reference" / "monitor-earn-freshness.yml"
+EARN_COVERAGE_BACKFILL_WORKFLOW = ROOT / ".github" / "workflow-reference" / "backfill-earn-canonical-coverage.yml"
+EARN_STRICT_REPAIR_WORKFLOW = ROOT / ".github" / "workflow-reference" / "repair-earn-strict-verification.yml"
 EARN_WATCHDOG_DISPATCH_PLANNER = ROOT / "scripts" / "plan_earn_watchdog_dispatch.py"
-EARN_SNAPSHOTS_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-snapshots.yml"
-EARN_MERKL_REWARDS_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-merkl-rewards.yml"
+EARN_SNAPSHOTS_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-snapshots.yml"
+EARN_MERKL_REWARDS_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-merkl-rewards.yml"
 EARN_FRESHNESS_SCRIPT = ROOT / "update_earn_freshness_status.py"
 EARN_COMMIT_HELPER = ROOT / "scripts" / "commit_with_fresh_earn_status.sh"
 EARN_STAGE_HELPER = ROOT / "scripts" / "stage_earn_publishable_wallet_paths.sh"
@@ -40,7 +40,7 @@ CANONICAL_REFRESH_RUNNER = ROOT / "run_earn_canonical_history_refresh.py"
 NETFLOW_SCANNER = ROOT / "scan_earn_netflow.py"
 SUBACCOUNT_EVENT_SCANNER = ROOT / "scan_earn_subaccount_history_events.py"
 SUBACCOUNT_HISTORY_BUILDER = ROOT / "build_earn_subaccount_history.py"
-NETFLOW_WORKFLOW = ROOT / ".github" / "workflows" / "update-earn-netflow.yml"
+NETFLOW_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-earn-netflow.yml"
 LIQUIDATION_PREVIEW = ROOT / "liquidation-preview.html"
 
 
@@ -48,7 +48,8 @@ class EarnCanonicalQueueContractsTest(unittest.TestCase):
     def test_shared_canonical_writers_queue_pending_repairs_without_cancellation(self):
         groups = {f"earn-{chain}-canonical-history" for chain in ("ethereum", "arbitrum", "berachain")}
         checked = set()
-        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for path in sorted(list((ROOT / ".github/workflows").glob("*.yml")) +
+                           list((ROOT / ".github/workflow-reference").glob("*.yml"))):
             source = path.read_text(encoding="utf-8")
             if not any(f"group: {group}\n" in source for group in groups):
                 continue
@@ -221,7 +222,7 @@ class EarnDashboardContractsTest(unittest.TestCase):
             ),
         }
         for filename, (selection_step, restore_step) in workflows.items():
-            workflow = (ROOT / ".github" / "workflows" / filename).read_text(encoding="utf-8")
+            workflow = (ROOT / ".github" / "workflow-reference" / filename).read_text(encoding="utf-8")
             self.assertIn("--existing-history-only", workflow)
             self.assertIn("STEADY_HOT_LIMIT", workflow)
             self.assertIn("--max-new-backfill-workers", workflow)
@@ -553,7 +554,7 @@ for (const [input, decimals, expected] of cases) {
         self.assertIn("data/earn-resolved-interest-ledger", workflow)
 
     def test_snapshot_workflow_refreshes_existing_resolved_ledgers_before_public_ledgers(self):
-        workflow = (ROOT / ".github/workflows/update-earn-snapshots.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflow-reference/update-earn-snapshots.yml").read_text(encoding="utf-8")
         self.assertIn("build_earn_resolved_interest_ledger.py", workflow)
         self.assertIn("--existing-addresses", workflow)
         self.assertLess(

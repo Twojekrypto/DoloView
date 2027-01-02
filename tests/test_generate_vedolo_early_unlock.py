@@ -130,7 +130,7 @@ class GenerateVedoloEarlyUnlockTests(unittest.TestCase):
         self.assertFalse(_vedolo_early_unlock_valid(payload))
 
     def test_update_workflow_generates_validates_and_commits_snapshot(self):
-        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "update-data.yml").read_text()
+        workflow = (Path(__file__).parents[1] / ".github" / "workflow-reference" / "update-data.yml").read_text()
         generator = workflow.index("run: python3 generate_vedolo_early_unlock.py")
         validation = workflow.index("validate_data.py vedolo_holders.json")
         commit = workflow.index("git add vedolo_holders.json")

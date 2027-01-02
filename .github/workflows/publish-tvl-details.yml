@@ -5,7 +5,7 @@ on:
     - cron: '13,43 * * * *'
   push:
     branches: [master]
-    paths: [.github/workflows/publish-tvl-details.yml, scripts/recovery_tvl_details.py, fetch_veborrow_simulation.py, fetch_defillama.py]
+    paths: [scripts/rebate_metadata.py, tests/test_rebate_metadata.py, .github/workflows/publish-tvl-details.yml, scripts/recovery_tvl_details.py, fetch_veborrow_simulation.py, fetch_defillama.py]
 permissions:
   contents: read
 concurrency:
@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - run: python3 -m unittest tests.test_fetch_veborrow_simulation tests.test_fetch_defillama tests.test_recovery_tvl_details
+      - run: python3 -m unittest tests.test_rebate_metadata tests.test_fetch_veborrow_simulation tests.test_fetch_defillama tests.test_recovery_tvl_details
       - name: Fetch complete TVL history and verify borrower votes
         env:
           VEBORROW_VOTES_RPC_BATCH_SIZE: '50'

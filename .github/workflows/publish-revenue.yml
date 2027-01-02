@@ -5,7 +5,7 @@ on:
     - cron: '13,43 * * * *'
   push:
     branches: [master]
-    paths: [.github/workflows/publish-revenue.yml, scripts/recovery_revenue.py, fetch_dolomite_revenue.py, audit_dolomite_revenue_onchain.py, fetch_veborrow_rebate_history.py, validate_data.py]
+    paths: [scripts/rebate_metadata.py, tests/test_rebate_metadata.py, .github/workflows/publish-revenue.yml, scripts/recovery_revenue.py, fetch_dolomite_revenue.py, audit_dolomite_revenue_onchain.py, fetch_veborrow_rebate_history.py, validate_data.py]
 permissions:
   contents: read
 concurrency:
@@ -25,12 +25,8 @@ jobs:
       - run: python3 -m pip install -r requirements.txt
       - name: Check protocol revenue, rebates and onchain auditing
         run: |
-          # Legacy regression tests also verify the four archived publisher definitions.
-          for fixture in audit-dolomite-revenue-onchain update-tvl-data update-liquidation-risk pages; do
-            cp ".github/workflow-reference/$fixture.yml" ".github/workflows/$fixture.yml"
-          done
           python3 -m unittest discover -s tests -p 'test_fetch_dolomite_revenue*.py'
-          python3 -m unittest tests.test_audit_dolomite_revenue_onchain tests.test_veborrow_rebate_history tests.test_recovery_revenue
+          python3 -m unittest tests.test_audit_dolomite_revenue_onchain tests.test_rebate_metadata tests.test_veborrow_rebate_history tests.test_recovery_revenue
       - name: Refresh and reconcile closed-day revenue
         env:
           GH_TOKEN: ${{ github.token }}

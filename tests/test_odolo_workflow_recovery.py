@@ -84,8 +84,8 @@ class TransferRecoveryTests(unittest.TestCase):
 
 class PublicationIsolationTests(unittest.TestCase):
     def test_successful_flow_refresh_triggers_public_data_deployment(self):
-        workflow = (ROOT/'.github/workflows/update-odolo-flows.yml').read_text()
-        pages = (ROOT/'.github/workflows/pages.yml').read_text()
+        workflow = (ROOT/'.github/workflow-reference/update-odolo-flows.yml').read_text()
+        pages = (ROOT/'.github/workflow-reference/pages.yml').read_text()
         producer_name = workflow.split('name: ', 1)[1].splitlines()[0]
         triggers = pages.split('  workflow_run:', 1)[1].split('    types:', 1)[0]
         self.assertIn('- '+producer_name+'\n', triggers)
@@ -93,7 +93,7 @@ class PublicationIsolationTests(unittest.TestCase):
                       'the publication contract must be available in sparse CI checkout')
 
     def test_flow_publication_keeps_newer_independent_claims_and_cache(self):
-        workflow = (ROOT/'.github/workflows/update-odolo-flows.yml').read_text()
+        workflow = (ROOT/'.github/workflow-reference/update-odolo-flows.yml').read_text()
         script = textwrap.dedent(workflow.split('      - name: Commit and push\n', 1)[1].split('        run: |\n', 1)[1]).replace('sleep 5', 'true')
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_TERMINAL_PROMPT='0')
@@ -135,12 +135,12 @@ class PublicationIsolationTests(unittest.TestCase):
             self.assertEqual((runner/'reward_claim_events_state.json').read_text(), 'keep private cache\n')
 
     def test_sparse_checkout_preserves_wallet_classification_input(self):
-        workflow = (ROOT/'.github/workflows/update-odolo-flows.yml').read_text()
+        workflow = (ROOT/'.github/workflow-reference/update-odolo-flows.yml').read_text()
         self.assertIn('/dolo-address-labels.js', workflow,
                       'contract custody labels must survive sparse checkout')
 
     def test_claim_publication_is_independent_of_the_long_flow_scan(self):
-        workflow = (ROOT/'.github/workflows/update-reward-claim-events.yml').read_text()
+        workflow = (ROOT/'.github/workflow-reference/update-reward-claim-events.yml').read_text()
         self.assertIn('REWARD_CLAIM_CHAINS: arbitrum,berachain', workflow)
         self.assertIn('DRPC_BERACHAIN_RPC_ZEN', workflow)
         config = json.loads((ROOT/'config/dashboard_freshness.json').read_text())
@@ -148,7 +148,7 @@ class PublicationIsolationTests(unittest.TestCase):
         self.assertEqual(rule['workflow'], 'update-reward-claim-events.yml')
 
     def test_flow_workflow_keeps_checkpoints_even_when_generation_fails(self):
-        workflow = (ROOT/'.github/workflows/update-odolo-flows.yml').read_text()
+        workflow = (ROOT/'.github/workflow-reference/update-odolo-flows.yml').read_text()
         self.assertIn('group: odolo-flows', workflow)
         self.assertIn('sparse-checkout-cone-mode: false', workflow)
         self.assertIn('odolo_flow_checkpoints', workflow)

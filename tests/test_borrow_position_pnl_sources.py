@@ -332,7 +332,8 @@ class WorkflowPublicationTests(unittest.TestCase):
         from pathlib import Path
         from test_borrow_position_pnl import PublicationTests
         root=Path(__file__).resolve().parents[1]
-        workflow=(root/'.github/workflows/update-borrow-position-pnl.yml').read_text()
+        directory = 'workflows' if os.environ.get('BORROW_PNL_IN_SPARSE_TEST') else 'workflow-reference'
+        workflow=(root/'.github'/directory/'update-borrow-position-pnl.yml').read_text()
         body=workflow.split('      - name: Publish only validated snapshot on latest master\n',1)[1].split('        run: |\n',1)[1].split('\n      - ',1)[0]
         script='\n'.join(line[10:] for line in body.splitlines())
         with tempfile.TemporaryDirectory() as temporary:
@@ -447,7 +448,7 @@ class SparseFilesystemTests(unittest.TestCase):
         if os.environ.get('BORROW_PNL_IN_SPARSE_TEST'):
             self.skipTest('Outer regression already created this sparse filesystem')
         root=Path(__file__).resolve().parents[1]
-        workflow=(root/'.github/workflows/update-borrow-position-pnl.yml').read_text()
+        workflow=(root/'.github/workflow-reference/update-borrow-position-pnl.yml').read_text()
         patterns=workflow.split('          sparse-checkout: |\n',1)[1].split('\n      - ',1)[0]
         patterns='\n'.join(line.strip() for line in patterns.splitlines())+'\n'
         with tempfile.TemporaryDirectory() as temporary:
@@ -456,7 +457,9 @@ class SparseFilesystemTests(unittest.TestCase):
                    'tests/test_borrow_position_pnl_liquidation_keeper.py','tests/fixtures/borrow_pnl_liquidation_keeper.json',
                    '.github/workflows/update-borrow-position-pnl.yml','tests/test_borrow_position_pnl.py','tests/test_borrow_position_pnl_sources.py']
             for relative in paths:
-                dest=source/relative;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(root/relative,dest)
+                dest=source/relative;dest.parent.mkdir(parents=True,exist_ok=True)
+                fixture=relative.replace('.github/workflows/', '.github/workflow-reference/')
+                shutil.copyfile(root/fixture,dest)
             (source/'unrelated.txt').write_text('must not be materialized')
             env=dict(os.environ,BORROW_PNL_IN_SPARSE_TEST='1',PYTHONPYCACHEPREFIX=str(base/'pycache'),GIT_CONFIG_COUNT='1',GIT_CONFIG_KEY_0='core.hooksPath',GIT_CONFIG_VALUE_0='/dev/null')
             def git(*args,cwd=source,input=None):

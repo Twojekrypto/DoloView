@@ -89,7 +89,7 @@ class EarnFreshnessSelectionTests(unittest.TestCase):
         self.assertEqual(selected, [self.large])
 
     def _run_ethereum_workflow_selection(self, priority_file):
-        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/update-earn-ethereum-canonical-history.yml"
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflow-reference/update-earn-ethereum-canonical-history.yml"
         lines = workflow.read_text(encoding="utf-8").splitlines()
         index = next(i for i, line in enumerate(lines)
                      if line.strip().startswith("python3 select_earn_canonical_hot_addresses.py"))

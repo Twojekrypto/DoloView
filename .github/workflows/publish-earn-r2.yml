@@ -81,9 +81,12 @@ jobs:
           from datetime import datetime, timezone
           from pathlib import Path
 
+          from scripts.publish_earn_web import snapshot_day, check_capture_time
+
           root = Path("data/earn-snapshots")
           manifest = json.load((root / "manifest.json").open())
-          today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+          now = datetime.now(timezone.utc)
+          today = snapshot_day(manifest, now)
           chains = {"arbitrum", "berachain", "ethereum"}
 
           assert today in manifest.get("dates", []), f"Today's snapshot date missing from manifest: {today}"
@@ -92,6 +95,8 @@ jobs:
           assert not missing, f"Manifest missing chains for {today}: {sorted(missing)}"
 
           payload = json.load((root / f"{today}.json").open())
+          check_capture_time(today, payload["timestamp"], now)
+          assert payload["date"] == today, "Snapshot day disagrees with index"
           snapshot_chains = set((payload.get("snapshots") or {}).keys())
           missing_payload = chains - snapshot_chains
           assert not missing_payload, f"Snapshot payload missing chains for {today}: {sorted(missing_payload)}"

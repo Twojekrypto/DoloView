@@ -157,7 +157,7 @@ class AuditDolomiteRevenueOnchainTest(unittest.TestCase):
             args = parse_args()
 
         self.assertNotIn("polygon_zkevm", args.chains.split(","))
-        workflow = (ROOT / ".github" / "workflows" / "audit-dolomite-revenue-onchain.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflow-reference" / "audit-dolomite-revenue-onchain.yml").read_text(encoding="utf-8")
         self.assertNotIn("POLYGONZKEVM", workflow)
 
     def test_audit_window_replays_the_named_utc_day(self):
@@ -470,7 +470,7 @@ class AuditDolomiteRevenueOnchainTest(unittest.TestCase):
         self.assertTrue(report["summary"]["revenueDiffUnbounded"])
 
     def test_workflow_runs_audit_and_commits_output(self):
-        workflow = (ROOT / ".github/workflows/audit-dolomite-revenue-onchain.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflow-reference/audit-dolomite-revenue-onchain.yml").read_text(encoding="utf-8")
 
         self.assertGreaterEqual(workflow.count("cron:"), 3)
         self.assertIn("cron: '37 1 * * *'", workflow)
@@ -487,7 +487,7 @@ class AuditDolomiteRevenueOnchainTest(unittest.TestCase):
         self.assertIn("DRPC_BERACHAIN_RPC_ZEN", workflow)
 
     def test_pages_redeploys_after_revenue_audit_workflow(self):
-        workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflow-reference/pages.yml").read_text(encoding="utf-8")
 
         self.assertIn("Audit Dolomite Revenue Onchain", workflow)
 

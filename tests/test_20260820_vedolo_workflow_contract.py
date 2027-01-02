@@ -4,8 +4,8 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-update_data_path = ROOT / ".github/workflows/update-data.yml"
-flows_path = ROOT / ".github/workflows/update-vedolo-flows.yml"
+update_data_path = ROOT / ".github/workflow-reference/update-data.yml"
+flows_path = ROOT / ".github/workflow-reference/update-vedolo-flows.yml"
 
 assert update_data_path.exists(), f"missing {update_data_path}"
 assert flows_path.exists(), f"missing {flows_path}"

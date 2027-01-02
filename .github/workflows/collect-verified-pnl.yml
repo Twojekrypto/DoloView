@@ -18,7 +18,6 @@ jobs:
       - run: python3 -m pip install requests
       - name: Verify the accounting engine and its archived Git publication fixtures
         run: |
-          cp .github/workflow-reference/update-borrow-position-pnl.yml .github/workflows/update-borrow-position-pnl.yml
           python3 -m unittest discover -s tests -p 'test_borrow_position_pnl*.py'
           python3 -m unittest tests.test_recovery_pnl_bundle
       - name: Reuse the last verified oracle lookup cache if available

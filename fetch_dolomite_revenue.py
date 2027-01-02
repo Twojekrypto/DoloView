@@ -7,6 +7,7 @@ Revenue tab instead of calling the API from every visitor's browser.
 """
 
 import json
+from http.client import IncompleteRead
 import math
 import os
 import time
@@ -27,6 +28,7 @@ from audit_dolomite_revenue_onchain import (
     resolve_token_price as resolve_revenue_audit_token_price,
 )
 import rpc_client
+from scripts.rebate_metadata import METADATA_URL as BORROW_FEE_REBATE_METADATA_URL, fetch_metadata
 
 
 getcontext().prec = 60
@@ -41,7 +43,6 @@ BORROW_FEE_REBATE_CHAINS = {"Berachain": 80094, "Arbitrum": 42161}
 CANONICAL_REBATE_MODE = "canonical_signed_delta"
 ONCHAIN_AUDIT_EXPECTED_TARGET_AFTER_UTC_HOUR = 10
 BASE_URL = "https://api.llama.fi/summary/fees/dolomite"
-BORROW_FEE_REBATE_METADATA_URL = "https://api.dolomite.io/liquidity-mining/ve-dolo-rebate/metadata"
 BORROW_FEE_REBATE_DOCS_URL = "https://docs.dolomite.io/dolo/borrow-fee-rebates"
 BORROW_FEE_REBATE_OFFICIAL_DATA_BASE_URL = "https://raw.githubusercontent.com/dolomite-exchange/liquidity-mining-data/master/finalized/80094"
 BORROW_FEE_REBATE_OFFICIAL_AGGREGATE_URL = f"{BORROW_FEE_REBATE_OFFICIAL_DATA_BASE_URL}/rebate/rebate-aggregated-output.json"
@@ -299,19 +300,12 @@ def fetch_metric(data_type):
 
 
 def fetch_borrow_fee_rebate_metadata():
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "dolomite-dashboard-revenue/1.0",
-    }
     try:
-        response = requests.get(BORROW_FEE_REBATE_METADATA_URL, timeout=(10, 30), headers=headers)
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError) as exc:
-        print(f"   Borrow fee rebate metadata unavailable: {exc}")
+        payload, _ = fetch_metadata()
+        return payload["metadata"]
+    except (OSError, IncompleteRead, ValueError) as exc:
+        print(f"   Borrow fee rebate metadata unavailable: {type(exc).__name__}")
         return None
-    metadata = payload.get("metadata") if isinstance(payload, dict) else None
-    return metadata if isinstance(metadata, dict) else None
 
 
 def canonical_raw_integer(value):

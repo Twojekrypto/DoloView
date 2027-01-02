@@ -9,7 +9,7 @@ import unittest
 
 class WlfiWorkflowTests(unittest.TestCase):
     def run_publication(self, *, fail_push):
-        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/update-wlfi-markets.yml').read_text()
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflow-reference/update-wlfi-markets.yml').read_text()
         block = workflow.split('      - name: Commit and push verified snapshot\n        run: |\n', 1)[1]
         shell = textwrap.dedent(block)
         with tempfile.TemporaryDirectory() as root:

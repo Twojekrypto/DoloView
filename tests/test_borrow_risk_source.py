@@ -9,6 +9,31 @@ import fetch_liquidation_risk as risk
 
 
 class RiskEarningsSourceTests(unittest.TestCase):
+    def test_body_timeout_retries_the_same_cursor_without_skipping_accounts(self):
+        class TimedOut(BytesIO):
+            def read(self):
+                raise TimeoutError("The read operation timed out")
+
+        def respond(req, timeout):
+            if json.loads(req.data)["variables"] != {"cursor": "page2"}:
+                raise AssertionError("cursor changed")
+            return next(responses)
+
+        responses = iter([TimedOut(), BytesIO(b'{"data":{"accounts":[{"id":"next"}]}}')])
+        with patch.object(risk.urllib.request, "urlopen", respond), patch.object(risk.time, "sleep"):
+            self.assertEqual(risk.graphql_request("https://example.test", "accounts", {"cursor": "page2"}),
+                             {"accounts": [{"id": "next"}]})
+
+    def test_truncated_body_exhaustion_uses_existing_subgraph_failover(self):
+        from http.client import IncompleteRead
+        class Truncated(BytesIO):
+            def read(self):
+                raise IncompleteRead(b'{')
+
+        with patch.object(risk.urllib.request, "urlopen", side_effect=[Truncated(), Truncated()]), \
+                patch.object(risk.time, "sleep"), self.assertRaises(risk.SubgraphUnavailable):
+            risk.graphql_request("https://example.test", "accounts", retries=2)
+
     def test_live_arbitrum_positions_use_available_official_subgraph(self):
         supply = {"id": "0xsupply", "symbol": "S", "marketId": "1", "decimals": "18"}
         debt = {"id": "0xdebt", "symbol": "D", "marketId": "2", "decimals": "18"}

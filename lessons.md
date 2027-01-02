@@ -9,6 +9,9 @@ Zachowuj tu krótkie reguły, które chronią przed powrotem błędu. Szczegół
 - W Borrow P&L na Arbitrum oddziel pobieranie logów od odczytu stanu archiwalnego. Przed wyceną potwierdź sieć i hash bloku. W Earn zapasowy węzeł nie może potwierdzać własnych logów. Po awarii RPC powtórz odczyt tego samego zakresu i sprawdź zgodność zdarzeń. W Revenue ponawiaj przejściowe błędy odczytu w ramach limitu czasu dostawcy.
 - Deduplikuj zdarzenia według sieci, transakcji i indeksu logu. Zachowaj rynek, subkonto i kolejność operacji. Po wznowieniu uzgodnij stan końcowy ze stanem kontraktu w tym samym bloku.
 - Pilnuj czasu pochodzenia danych. Przy ponownej publikacji zachowaj datę odczytu sald, cen i historii. Przy awarii zachowaj ostatni poprawny zestaw z jego datą. Nie zastępuj braków zerem ani nie zatrzymuj niezależnych raportów.
+- W Earn wybieraj dzień z najnowszego zweryfikowanego indeksu. Po północy UTC sprawdź czas skanu (maksymalnie 4 h), komplet trzech sieci i zgodność dat z publicznymi plikami. Test przejścia przez północ jest w `tests.test_earn_web`.
+- W Borrow po przerwanym odczycie ponów tę samą stronę. Dla metadanych rabatów TVL i Revenue stosuj wspólną serię prób z ograniczonym czasem oczekiwania. Sprawdź `tests.test_borrow_risk_source` i `tests.test_rebate_metadata`.
+- Testy wycofanych zadań czytają definicje z `.github/workflow-reference/`. W `.github/workflows/` trzymaj tylko aktywne zadania. Pełny zestaw sprawdzisz przez `npm run check:earn-audit`.
 - Do wznowień używaj ograniczonej pamięci podręcznej. Duże raporty kompresuj, ogranicz retencję artefaktów i sprawdź odtworzenie archiwum przed rotacją. Do Git trafiają kod, testy i trwałe decyzje, w tym potwierdzone etykiety.
 
 ## Wskaźniki i adresy

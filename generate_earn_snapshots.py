@@ -325,8 +325,9 @@ def main():
                         help="Margin account page size (default: 250)")
     args = parser.parse_args()
 
-    date_str = args.date or _utc_now().strftime("%Y-%m-%d")
-    timestamp = _isoformat(_utc_now())
+    captured = _utc_now()
+    date_str = args.date or captured.strftime("%Y-%m-%d")
+    timestamp = _isoformat(captured)
     chains = args.chain or (list(CHAINS.keys()) if args.include_retired else list(DEFAULT_CHAINS))
 
     chain_snapshots = {}

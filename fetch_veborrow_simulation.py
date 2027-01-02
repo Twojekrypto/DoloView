@@ -16,12 +16,12 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, getcontext
 
 from rpc_client import RpcClient, RpcError, decode_uint256
+from scripts.rebate_metadata import METADATA_URL as BORROW_FEE_REBATE_METADATA_URL, fetch_metadata
 
 
 getcontext().prec = 50
 
 DOLOMITE_SUBGRAPH_BASE = "https://subgraph.api.dolomite.io/api/public/1301d2d1-7a9d-4be4-9e9a-061cb8611549/subgraphs"
-BORROW_FEE_REBATE_METADATA_URL = "https://api.dolomite.io/liquidity-mining/ve-dolo-rebate/metadata"
 OFFICIAL_REBATE_SCRIPT_URL = "https://github.com/dolomite-exchange/liquidity-mining-bot/blob/master/scripts/calculate-borrow-rebate-per-network.ts"
 OUTPUT_FILE = "veborrow_simulation.json"
 BERACHAIN_VEDOLO_CONTRACT = "0xCB86B75EE6133d179a12D550b09FB3cdB1e141D4"
@@ -338,10 +338,8 @@ def merge_vedolo_vote_sources(snapshot, onchain_vote_weight_by_wallet=None, requ
 
 
 def fetch_rebate_metadata():
-    payload = http_json(BORROW_FEE_REBATE_METADATA_URL, timeout=30)
-    metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else payload
-    if not isinstance(metadata, dict):
-        metadata = {}
+    payload, _ = fetch_metadata()
+    metadata = payload["metadata"]
 
     holding_factor = safe_decimal(metadata.get("veDoloHoldingFactor"), "5")
     all_chain_info = metadata.get("allChainRebateInfo") if isinstance(metadata.get("allChainRebateInfo"), dict) else {}

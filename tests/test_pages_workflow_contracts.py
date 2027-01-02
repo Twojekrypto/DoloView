@@ -3,9 +3,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES_WORKFLOW = ROOT / ".github" / "workflows" / "pages.yml"
-ODOLO_WORKFLOW = ROOT / ".github" / "workflows" / "update-odolo-data.yml"
-DOLO_FLOWS_WORKFLOW = ROOT / ".github" / "workflows" / "update-dolo-flows.yml"
+PAGES_WORKFLOW = ROOT / ".github" / "workflow-reference" / "pages.yml"
+ODOLO_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-odolo-data.yml"
+DOLO_FLOWS_WORKFLOW = ROOT / ".github" / "workflow-reference" / "update-dolo-flows.yml"
 
 
 class PagesWorkflowContractTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class PagesWorkflowContractTests(unittest.TestCase):
         self.assertIn("timeout-minutes: 15", deploy)
 
     def test_coalesced_pages_cancellations_do_not_start_freshness_feedback_loop(self):
-        guard = (ROOT / ".github/workflows/dashboard-freshness.yml").read_text(encoding="utf-8")
+        guard = (ROOT / ".github/workflow-reference/dashboard-freshness.yml").read_text(encoding="utf-8")
         self.assertIn("github.event_name != 'workflow_run'", guard)
         self.assertIn("github.event.workflow_run.conclusion != 'cancelled'", guard)
         self.assertIn("github.event.workflow_run.conclusion != 'skipped'", guard)
@@ -97,7 +97,7 @@ class PagesWorkflowContractTests(unittest.TestCase):
 
     def test_earn_pages_deploy_is_dispatched_only_after_freshness_sla(self):
         pages = PAGES_WORKFLOW.read_text(encoding="utf-8")
-        monitor = (ROOT / ".github/workflows/monitor-earn-freshness.yml").read_text(encoding="utf-8")
+        monitor = (ROOT / ".github/workflow-reference/monitor-earn-freshness.yml").read_text(encoding="utf-8")
 
         self.assertIn("allow_remediation:", monitor)
         self.assertIn("Enforce EARN freshness SLA", monitor)

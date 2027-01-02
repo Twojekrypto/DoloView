@@ -2378,14 +2378,14 @@ class FetchDolomiteRevenueTest(unittest.TestCase):
         self.assertEqual(result.failed, 0)
 
     def test_liquidation_workflow_no_longer_refreshes_revenue(self):
-        workflow = (ROOT / ".github/workflows/update-liquidation-risk.yml").read_text()
+        workflow = (ROOT / ".github/workflow-reference/update-liquidation-risk.yml").read_text()
 
         self.assertNotIn("python3 fetch_dolomite_revenue.py", workflow)
         self.assertNotIn("dolomite_revenue.json", workflow)
 
     def test_revenue_workflows_pass_berachain_rpc_for_rebate_netting(self):
-        update_tvl = (ROOT / ".github/workflows/update-tvl-data.yml").read_text()
-        audit = (ROOT / ".github/workflows/audit-dolomite-revenue-onchain.yml").read_text()
+        update_tvl = (ROOT / ".github/workflow-reference/update-tvl-data.yml").read_text()
+        audit = (ROOT / ".github/workflow-reference/audit-dolomite-revenue-onchain.yml").read_text()
 
         for workflow in (update_tvl, audit):
             self.assertIn("python3 fetch_dolomite_revenue.py", workflow)

@@ -27,7 +27,7 @@ class RpcProviderHealthTests(unittest.TestCase):
     def test_manual_workflow_uses_sparse_checkout_for_two_call_diagnostic(self):
         workflow = (
             Path(__file__).resolve().parents[1]
-            / ".github/workflows/rpc-provider-health.yml"
+            / ".github/workflow-reference/rpc-provider-health.yml"
         ).read_text(encoding="utf-8")
 
         self.assertIn("sparse-checkout:", workflow)
